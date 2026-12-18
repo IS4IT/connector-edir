@@ -46,6 +46,21 @@ Fork-local divergences worth knowing: `timeout` was renamed to `globalTimeout`, 
 clause while its methods remain behind commented-out `//@Override` (so wizard discovery and the
 partial connection test silently do nothing).
 
+### Syncing with upstream
+
+Upstream was last reviewed for this branch at `8f7b69a` (2026-11-25). Everything up to there
+that touches code this fork kept is in, except changes that need a newer ConnId framework:
+
+- **Do not bump `connector-parent` past `1.5.3.0-M3`.** `1.5.3.0` moves the ConnId framework
+  from `1.6.0.0-RC1` to `1.7.0.0-M0`, and midPoint 4.10.x ships `1.6.0.0`: it refuses the bundle
+  at startup ("requests an unrecognized framework version 1.7.0.0-M0 but available is 1.6.0.0")
+  and the connector disappears from midPoint. Check `ConnectorBundle-FrameworkVersion` in the
+  jar's manifest against the target midPoint before any parent bump.
+- So upstream `81c10f8` (object class descriptions) is left out: `ObjectClassInfoBuilder
+  .setDescription` only exists from framework 1.7.
+
+When picking up later upstream commits, start the review from `8f7b69a`.
+
 ## Build and test
 
 ```bash
