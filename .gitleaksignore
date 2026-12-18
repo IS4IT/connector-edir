@@ -11,6 +11,11 @@ f720125bc1cfe7798d39f1001814f2fea57aae54:src/test/java/com/evolveum/polygon/conn
 f720125bc1cfe7798d39f1001814f2fea57aae54:src/test/resources/test.properties.example:generic-api-key:52
 00e7f9b0aafa51d4b432a1ecb7f3196d01df5098:src/test/java/com/evolveum/polygon/connector/ldap/TestEDirectory.java:generic-api-key:78
 
+# The same throwaway password, hashed offline by TestPasswordHashSalt; the second line is its copy on
+# the local upstream branch pr/password-salt-securerandom.
+3448b7fc524a9e18a691c094143724735b305082:src/test/java/com/evolveum/polygon/connector/ldap/schema/TestPasswordHashSalt.java:generic-api-key:32
+b1eb96e25e9907e850672ececcf3d61e762100d9:src/test/java/com/evolveum/polygon/connector/ldap/schema/TestPasswordHashSalt.java:generic-api-key:32
+
 # The docker/ rig's midPoint administrator password, in the rig's example .env and the example test
 # configuration. It guards nothing but a local container.
 f720125bc1cfe7798d39f1001814f2fea57aae54:src/test/resources/test.properties.example:generic-api-key:62
