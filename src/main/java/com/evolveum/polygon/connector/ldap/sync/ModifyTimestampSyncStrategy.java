@@ -119,9 +119,10 @@ public class ModifyTimestampSyncStrategy<C extends AbstractLdapConfiguration> ex
             OperationLog.logOperationReq(connection, "Search(sync) REQ base={0}, filter={1}, scope={2}, attributes={3}, controls={4}",
                     baseContext, searchFilter, SearchScope.SUBTREE, attributesToGet, null);
         }
+        EntryCursor searchCursor = null;
         try {
 
-            EntryCursor searchCursor = connection.search(baseContext, searchFilter, SearchScope.SUBTREE, attributesToGet);
+            searchCursor = connection.search(baseContext, searchFilter, SearchScope.SUBTREE, attributesToGet);
 
             while (true) {
                 Entry entry;
@@ -139,7 +140,7 @@ public class ModifyTimestampSyncStrategy<C extends AbstractLdapConfiguration> ex
                     continue;
                 } catch (CursorException e) {
                     OperationLog.logOperationErr(connection, "Search ERR {0}: {1}", e.getClass().getName(), e.getMessage(), e);
-                    returnConnection(connection);
+                    // The cursor and the connection are released by the RuntimeException catch below.
                     throw new ConnectorIOException("Error searching for changes ("+searchFilter+"): "+e.getMessage(), e);
                 }
 
@@ -180,8 +181,13 @@ public class ModifyTimestampSyncStrategy<C extends AbstractLdapConfiguration> ex
 
         } catch (LdapException e) {
             OperationLog.logOperationErr(connection, "Search ERR {0}: {1}", e.getClass().getName(), e.getMessage(), e);
-            returnConnection(connection);
+            abandonSearch(searchCursor, connection);
             throw new ConnectorIOException("Error searching for changes ("+searchFilter+"): "+e.getMessage(), e);
+        } catch (RuntimeException e) {
+            // Converting an entry or the handler failed, or the cursor did (above). Without the
+            // ABANDON the server keeps sending the rest of the result.
+            abandonSearch(searchCursor, connection);
+            throw e;
         }
 
         // Send a final token with the time that the scan started. This will stop repeating the
@@ -193,6 +199,13 @@ public class ModifyTimestampSyncStrategy<C extends AbstractLdapConfiguration> ex
             ((SyncTokenResultsHandler)handler).handleResult(finalToken);
         }
 
+        returnConnection(connection);
+    }
+
+    private void abandonSearch(EntryCursor searchCursor, LdapNetworkConnection connection) {
+        if (searchCursor != null) {
+            LdapUtil.closeCursor(searchCursor);
+        }
         returnConnection(connection);
     }
 

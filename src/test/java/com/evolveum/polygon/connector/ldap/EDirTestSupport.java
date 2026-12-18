@@ -308,6 +308,23 @@ final class EDirTestSupport {
      * unless something was actually locked first.
      */
     static void lockAccount(String dn) {
+        try (LdapNetworkConnection connection = new LdapNetworkConnection(rigConnectionConfig())) {
+            connection.bind();
+            connection.modify(dn, new DefaultModification(ModificationOperation.REPLACE_ATTRIBUTE,
+                            EDirectoryConstants.ATTRIBUTE_LOCKOUT_LOCKED_NAME, AbstractLdapConfiguration.BOOLEAN_TRUE),
+                    new DefaultModification(ModificationOperation.REPLACE_ATTRIBUTE,
+                            EDirectoryConstants.ATTRIBUTE_LOCKOUT_RESET_TIME_NAME,
+                            LdapUtil.toGeneralizedTime(System.currentTimeMillis() + 3600_000L, false)));
+        } catch (LdapException e) {
+            throw new IllegalStateException("Cannot lock " + dn, e);
+        }
+    }
+
+    /**
+     * Configuration for a plain Apache Directory API connection to the configured server,
+     * bound as the configured administrator, for tests that need to go around the connector.
+     */
+    static LdapConnectionConfig rigConnectionConfig() {
         LdapConnectionConfig config = new LdapConnectionConfig();
         config.setLdapHost(property(PROPERTY_HOST));
         config.setLdapPort(Integer.parseInt(property(PROPERTY_PORT)));
@@ -330,17 +347,7 @@ final class EDirTestSupport {
         });
         config.setName(property(PROPERTY_BIND_DN));
         config.setCredentials(property(PROPERTY_BIND_PASSWORD));
-
-        try (LdapNetworkConnection connection = new LdapNetworkConnection(config)) {
-            connection.bind();
-            connection.modify(dn, new DefaultModification(ModificationOperation.REPLACE_ATTRIBUTE,
-                            EDirectoryConstants.ATTRIBUTE_LOCKOUT_LOCKED_NAME, AbstractLdapConfiguration.BOOLEAN_TRUE),
-                    new DefaultModification(ModificationOperation.REPLACE_ATTRIBUTE,
-                            EDirectoryConstants.ATTRIBUTE_LOCKOUT_RESET_TIME_NAME,
-                            LdapUtil.toGeneralizedTime(System.currentTimeMillis() + 3600_000L, false)));
-        } catch (LdapException e) {
-            throw new IllegalStateException("Cannot lock " + dn, e);
-        }
+        return config;
     }
 
     static ConnectorFacade createConnectorFacade() {

@@ -26,8 +26,12 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
+import org.apache.directory.api.ldap.model.cursor.SearchCursor;
 import org.apache.directory.api.ldap.model.entry.Modification;
+import org.apache.directory.api.ldap.model.exception.LdapException;
+import org.apache.directory.api.ldap.model.message.SearchRequest;
 import org.apache.directory.api.ldap.model.name.Dn;
+import org.apache.directory.ldap.client.api.LdapNetworkConnection;
 import org.identityconnectors.framework.common.exceptions.AlreadyExistsException;
 import org.identityconnectors.framework.common.exceptions.ConnectorException;
 import org.identityconnectors.framework.common.exceptions.ConnectorIOException;
@@ -56,8 +60,10 @@ import org.testng.SkipException;
 import org.testng.annotations.BeforeClass;
 import org.testng.annotations.Test;
 
+import com.evolveum.polygon.connector.ldap.connection.ConnectionManager;
 import com.evolveum.polygon.connector.ldap.edirectory.EDirectoryLdapConfiguration;
 import com.evolveum.polygon.connector.ldap.edirectory.EDirectoryLdapConnector;
+import com.evolveum.polygon.connector.ldap.sync.ModifyTimestampSyncStrategy;
 
 /**
  * Integration tests for the eDirectory connector, run directly against ConnId with no
@@ -691,6 +697,69 @@ public class TestEDirectory {
                 AssertJUnit.assertTrue("Account " + uid + " missing from the full sync after the stopped one",
                         all.stream().anyMatch(d -> uid.equals(d.getUid())));
             }
+        } finally {
+            bare.dispose();
+        }
+    }
+
+    @Test
+    public void test202FailedSyncReleasesSearchAndConnection() throws Exception {
+        SyncToken token = connector.getLatestSyncToken(ocUser);
+        createUser("syncfail1");
+        createUser("syncfail2");
+
+        // The search cursor, not the EntryCursor wrapping it: EntryCursorImpl.close() closes the
+        // search cursor but never reports itself closed.
+        List<SearchCursor> cursors = new ArrayList<>();
+        int[] returned = {0};
+        EDirectoryLdapConnector bare = new EDirectoryLdapConnector() {
+            @Override
+            protected ModifyTimestampSyncStrategy<EDirectoryLdapConfiguration> createModifyTimestampSyncStrategy() {
+                ConnectionManager<EDirectoryLdapConfiguration> manager = new ConnectionManager<>(
+                        getConfiguration(), getErrorHandler(), getConnectionLog()) {
+                    @Override
+                    public LdapNetworkConnection getConnection(Dn base, OperationOptions options) {
+                        LdapNetworkConnection connection =
+                                new LdapNetworkConnection(EDirTestSupport.rigConnectionConfig()) {
+                            @Override
+                            public SearchCursor search(SearchRequest searchRequest) throws LdapException {
+                                SearchCursor cursor = super.search(searchRequest);
+                                cursors.add(cursor);
+                                return cursor;
+                            }
+                        };
+                        try {
+                            connection.bind();
+                        } catch (LdapException e) {
+                            throw new IllegalStateException("Cannot bind the test connection", e);
+                        }
+                        return connection;
+                    }
+
+                    @Override
+                    public void returnConnection(LdapNetworkConnection connection) {
+                        returned[0]++;
+                        connection.close();
+                    }
+                };
+                return new ModifyTimestampSyncStrategy<>(getConfiguration(), manager, getSchemaManager(),
+                        getSchemaTranslator(), getErrorHandler(), false);
+            }
+        };
+        bare.init(EDirTestSupport.createConfiguration());
+        try {
+            try {
+                bare.sync(ocUser, token, delta -> {
+                    throw new IllegalStateException("handler failed");
+                }, new OperationOptionsBuilder().build());
+                AssertJUnit.fail("The handler's exception was swallowed");
+            } catch (IllegalStateException e) {
+                AssertJUnit.assertEquals("handler failed", e.getMessage());
+            }
+            AssertJUnit.assertEquals("Sync searches started", 1, cursors.size());
+            AssertJUnit.assertTrue("Sync search cursor left open after the handler failed",
+                    cursors.get(0).isClosed());
+            AssertJUnit.assertEquals("Connection returns after the handler failed", 1, returned[0]);
         } finally {
             bare.dispose();
         }
