@@ -139,10 +139,22 @@ public class ServerDefinition {
             if (indexEq < 0) {
                 throw new ConfigurationException("Wrong format of server configuration line "+lineNumber+": missing equals sign");
             }
-            String propName = clause.substring(0, indexEq);
+            String propName = clause.substring(0, indexEq).trim();
             String propValue = clause.substring(indexEq+1);
+            // Spaces around "=" are a matter of layout, except in a password, where they may be part of it.
+            if (!"bindPassword".equals(propName)) {
+                propValue = propValue.trim();
+            }
             props.put(propName, propValue);
         }
+        try {
+            return parseProps(configuration, props, lineNumber);
+        } catch (NumberFormatException e) {
+            throw new ConfigurationException("Wrong number format in server configuration line "+lineNumber+": "+e.getMessage(), e);
+        }
+    }
+
+    private static ServerDefinition parseProps(AbstractLdapConfiguration configuration, Map<String,String> props, int lineNumber) {
         ServerDefinition def = new ServerDefinition();
         def.host = getStringProp(props, "host", configuration.getHost());
         Integer port = getIntProp(props, "port", configuration.getPort());
@@ -212,7 +224,7 @@ public class ServerDefinition {
             if (StringUtil.isBlank(propVal)) {
                 return new String[0];
             } else {
-                return propVal.split(",");
+                return propVal.split("\\s*,\\s*");
             }
         }
     }

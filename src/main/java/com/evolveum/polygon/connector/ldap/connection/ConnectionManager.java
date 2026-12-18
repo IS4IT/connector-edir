@@ -88,7 +88,8 @@ public class ConnectionManager<C extends AbstractLdapConfiguration> {
         String[] serversConfiguration = getServersConfiguration();
         if (serversConfiguration != null) {
             for(int line = 0; line < serversConfiguration.length; line++) {
-                addServerDefinition(ServerDefinition.parse(configuration, serversConfiguration[line], line));
+                // Counted from 1 in messages, as an administrator counts the lines of the servers property.
+                addServerDefinition(ServerDefinition.parse(configuration, serversConfiguration[line], line + 1));
             }
         }
     }
