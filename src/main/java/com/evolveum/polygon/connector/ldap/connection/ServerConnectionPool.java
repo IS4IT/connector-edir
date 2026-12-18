@@ -336,6 +336,21 @@ public class ServerConnectionPool<C extends AbstractLdapConfiguration> {
         }
     }
 
+    /**
+     * Closes a connection that never became a server's pooled connection, such as one whose
+     * bind failed. Not bound, so there is nothing to unbind. Never throws: it runs while another
+     * exception is on its way out, and that one is the error worth reporting.
+     */
+    private void closeUnpooledConnection(LdapNetworkConnection connection, String closeReason) {
+        try {
+            connection.close();
+            connectionLog.success(connection, "close", closeReason);
+        } catch (Exception e) {
+            LOG.warn("Error closing connection after {0} (ignoring): {1}", closeReason, e.getMessage());
+            connectionLog.errorTagged(connection, "close", e, "ignored");
+        }
+    }
+
     private void unbindIfNeeded(ServerDefinition serverDef, LdapNetworkConnection ldapConnection, Exception reconnectReasonException) throws IOException {
         if (isUnbindNeeded(ldapConnection, reconnectReasonException)) {
             try {
@@ -428,7 +443,9 @@ public class ServerConnectionPool<C extends AbstractLdapConfiguration> {
         try {
             bind(connection, serverDef);
         } catch (RuntimeException e) {
-            closeServerConnection(serverDef, "failed bind", e);
+            // The connection is not the server's pooled one yet: that is set only after a
+            // successful bind, so closeServerConnection would find nothing to close.
+            closeUnpooledConnection(connection, "failed bind");
             // This is always connection failed, even if other error is indicated.
             // E.g. if this is a wrong password, we do nor really want to indicate wrong password.
             // If we did and if this happen during password change operation, then midPoint code could
@@ -490,6 +507,7 @@ public class ServerConnectionPool<C extends AbstractLdapConfiguration> {
             }
             if (!connected) {
                 connectionLog.error(connection, "connect", "Not connected after connect", connectionConfig.getLdapHost() + ":" + connectionConfig.getLdapPort());
+                closeUnpooledConnection(connection, "failed connect");
                 throw new ConnectionFailedException("Unable to connect to LDAP server " + configuration.getHost() + ":" + configuration.getPort() + " due to unknown reasons");
             }
         } catch (LdapException e) {
@@ -625,7 +643,9 @@ public class ServerConnectionPool<C extends AbstractLdapConfiguration> {
         try {
             bind(connection, server, runAsUser, runWithPassword);
         } catch (RuntimeException e) {
-            closeServerConnection(server, "failed bind", e);
+            // Close the runAs connection that failed. The server's pooled connection is shared
+            // with every other operation and has nothing to do with this bind.
+            closeUnpooledConnection(connection, "failed runAs bind");
             // This is a special runAs situation. We really want to throw the real error here.
             // If we would throw ConnectionFailedException here, then midPoint would consider that to be a network error.
             // But here we know that this is no ordinary network error. It is an authentication error.
