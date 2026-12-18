@@ -81,6 +81,58 @@ derived from midPoint 4.10.3 source: runtime resolution is a strict OID lookup (
 caveat (no live system): that no import path rewrites a present-but-stale OID is now strong inference,
 not fact (`14-design-drift.md`).
 
+## Fixed after `cc1e435`
+
+This review is a snapshot; these commits came after it. Each has a test that fails without it.
+The `pr/*` branch named is a local, unpushed branch on `refs/remotes/upstream/master` carrying the
+same fix for Evolveum, with its own test and a `CHANGELOG.MD` entry.
+
+| commit | what it fixed | upstream branch |
+|---|---|---|
+| `03d85b9` | top-ten #2: a failed single-entry search read as "not found" | `pr/search-single-entry-result-code` |
+| `f779b0a` | top-ten #5: `closeDoneCursor` throwing from `finally` | `pr/close-done-cursor` |
+| `3b70f88` | top-ten #6: new password logged in cleartext on create | `pr/no-password-in-add-log` |
+| `61dd4f4` | top-ten #3: failed bind leaking its connection; runAs tearing down the pooled one | `pr/close-failed-bind-connection` |
+| `2d56a3c` | top-ten #4 and #8: referral re-sent until the attempt limit; truncated searches reported complete | `pr/search-completeness` |
+| `32d8755` | time/size limits and "other" mapped to the wrong ConnId exception | `pr/error-classification` |
+| `fd479e3` | `ConnectionLog` logging failures below the level it checks | `pr/connection-log-levels` |
+| `e330e30` | live sync ignoring a handler's `false`; final token after an early stop | `pr/sync-handler-stop` |
+| `709b61b` | member writes stopping at the first failure; member REPLACE refused before the group is written | fork-only |
+| `8c77fe2` | add and modify logged as successful before the result was checked | `pr/log-success-after-result` |
+| `f800d49` | `pagingBlockSize` below 1 accepted | `pr/paging-block-size-positive` |
+| `ae00d79` | a completed paged search "finished" with a new search, reading every entry twice | `pr/paged-search-finish` |
+| `c8fa0cc`, `133e3b8` | search and live sync left running, connection kept, when the handler or conversion threw | `pr/abandon-search-on-failure` |
+| `07cfc33` | root DSE without `supportedControl` NPE'd every search | `pr/root-dse-without-controls` |
+| `2380b22` | `servers` keys and values not trimmed: `host = x` silently duplicated the primary | `pr/server-definition-trim` |
+| `ae05dba` | validation keys without text; missing port NPE (fork-only); base context not parsed as a DN | `pr/validation-messages` |
+
+The branches are independent of each other. `pr/validation-messages` and
+`pr/paging-block-size-positive` both add `TestConfigurationValidation.java`, and
+`pr/abandon-search-on-failure` touches lines that `pr/sync-handler-stop` and `pr/paged-search-finish`
+also change, so merging them one after another conflicts unless they are stacked.
+
+Re-checked and settled without a code change:
+
+- **#9** (decrypted values in the modify exception) is not a defect: verified live, the value shows
+  as `..hidden.value..`.
+- **#10** (`__ENABLE__` empty REPLACE) is deliberate, see `05-edirectory.md`.
+- **Reciprocal membership retry** does not fail with "value exists": eDirectory 9.3 advertises the
+  permissive modify control and `usePermissiveModify=auto` uses it.
+- **Null `AttributeType` in filters** (`03-schema.md`) is overstated: unknown attributes already
+  raise `IllegalArgumentException`, and every wildcard and range filter refuses `__NAME__`. Left are
+  `NOT(__NAME__ absent)` and the virtual association attribute, neither of which this fork uses.
+- **The nested-group fix** the review proposes grants nothing; see CLAUDE.md. Not decided.
+
+Still open, of the ten: **#7**, `formatLdapMessage` NPE on a null diagnostic message
+(`LdapUtil.java:322`).
+
+Open and waiting for a decision: the `create()` connection leak when association updates fail
+after the add (needs runAs, `managedAssociationPairs` and a client-supplied uid at once); duplicate
+auxiliary object classes from `processObjectClasses` with `alternativeObjectClassDetection` (the fix
+changes what `__AUXILIARY_OBJECT_CLASS__` reports); empty add or remove value lists, which reach the
+server as an `add` without values (refused) or a `delete` without values (removes every value);
+per-server `bindPassword=` in plain text in `servers`; `hashLdapPassword` cleartext copies.
+
 ## By theme
 
 **Failures reported as success or as the wrong thing** — #2, #7, #8 above, plus: `connectionLog.success`

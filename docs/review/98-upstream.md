@@ -15,6 +15,12 @@ text drift in `edirectory/Messages.properties`, all tests/build/docker/docs find
 unbox NPE (upstream's port is primitive `int`), the `required=true`/anonymous-bind mismatch (the
 annotations are fork-added), and the `servers`-parse blank-value NPE (fork-flavoured default only).
 
+## Prepared branches
+
+Fixes made after this classification are prepared as local branches named `pr/*`, one per fix,
+each on `refs/remotes/upstream/master` with its own test and `CHANGELOG.MD` entry. The list, with
+the commit each mirrors, is in `99-summary.md` under "Fixed after `cc1e435`". None is pushed.
+
 ## Suggested PRs
 
 **PR-A — searchSingleEntry must read the result code** (blocker)

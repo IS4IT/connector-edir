@@ -29,8 +29,6 @@ changes: `AbstractLdapConfiguration` (`required=true` on five more properties, t
 by taking upstream's side — that restores the deleted sync strategies to midPoint's dropdown.
 
 ```bash
-
-```bash
 git diff --quiet refs/remotes/upstream/master HEAD -- <file> && echo IDENTICAL || echo DIFFERS
 git cat-file -e refs/remotes/upstream/master:<file> || echo FORK-ONLY
 ```
@@ -42,9 +40,20 @@ local branch literally named `upstream/master`, so refs are ambiguous — always
 `refs/remotes/upstream/master`.
 
 Fork-local divergences worth knowing: `timeout` was renamed to `globalTimeout`, `port` is
-`Integer` rather than `int`, and `DiscoverConfigurationOp` was dropped from the implements
+`Integer` rather than `int` (so it can be missing; `validate()` refuses that), and `DiscoverConfigurationOp` was dropped from the implements
 clause while its methods remain behind commented-out `//@Override` (so wizard discovery and the
 partial connection test silently do nothing).
+
+### Upstream PR branches
+
+A fix to upstream code is made here first, then prepared for Evolveum as a local branch
+`pr/<topic>` on `refs/remotes/upstream/master`, built in a scratch worktree: the same change, a test
+adapted to upstream (`LdapConfiguration`, `LdapConnector`, embedded OpenDJ in `TestOpenDj` instead of
+the rig), a `CHANGELOG.MD` entry (uppercase extension) under `[Unreleased]`, and a full upstream
+`mvn test`. New test files there carry `/* SPDX-License-Identifier: Apache-2.0 */`, not an Evolveum
+copyright. The branches are not pushed; which exist is listed in `docs/review/99-summary.md`. They
+are independent of each other, so some conflict when merged in sequence. The OpenDJ suite binds port
+10389, so two upstream suites cannot run at the same time.
 
 ### Syncing with upstream
 
@@ -76,6 +85,19 @@ pmd, checkstyle, errorprone) and none is inherited from `connector-parent`.
 
 When shelling out, note that `mvn ... | tail` masks the exit status; use `set -o pipefail` before
 concluding a build passed.
+
+### Tests that need no server
+
+Failure paths are mostly tested without a directory:
+
+- `search/TestSearchCompleteness` drives each search strategy against a scripted
+  `LdapNetworkConnection` returning canned pages. Its `isRequestCompleted` must return false for
+  closing a cursor early to send an ABANDON, which is what the abandon tests count.
+- `connection/FakeLdapServer` is a socket-level LDAP server on localhost that answers binds with
+  scripted result codes and every search with an empty root DSE, and records when the client
+  closes each connection.
+- `EntryCursorImpl.close()` closes the underlying `SearchCursor` but never reports itself closed;
+  to check that a cursor was closed, capture the `SearchCursor` from `search(SearchRequest)`.
 
 ### Test configuration
 
@@ -212,8 +234,9 @@ against the tree at `540b355`, then read the code afresh: per-unit reports, cros
 `15-tls-hostname-verification.md`, `99-summary.md` (ranked top ten, what was fixed by which
 commit) and `98-upstream.md` (which findings belong upstream, grouped into suggested PRs).
 
-It is a **snapshot, not a live issue list** — check the commits after `cc1e435` for what has
-been fixed since. Line numbers drift; re-check a finding against the code before acting on it.
+It is a **snapshot, not a live issue list**. What was fixed after `cc1e435`, which findings turned
+out not to be defects, and what waits for a decision is in `99-summary.md` under "Fixed after
+`cc1e435`". Line numbers drift; re-check a finding against the code before acting on it.
 
 What the review established that is easy to get wrong:
 
@@ -224,9 +247,9 @@ What the review established that is easy to get wrong:
   the endpoint identification algorithm and installs a trust-all `X509TrustManager`.
 - The README `connectorRef` OID step is needed: midPoint resolves `connectorRef` by stored OID
   only and never consults the filter (from midPoint 4.10.3 source, not a live test).
-- The fixes after `fd4d1c4` landed almost entirely in `edirectory/` and the tests. The failure-path
-  defects in `search/`, `sync/`, `connection/`, `LdapUtil` and the logging classes are still open,
-  and nearly all of them are upstream code.
+- Most failure-path defects in `search/`, `sync/`, `connection/` and the logging classes have been
+  fixed since, each one also prepared for Evolveum as a local `pr/*` branch (see "Upstream PR
+  branches" above). Still open of the ten: `formatLdapMessage` NPEs on a null diagnostic message.
 - `SyncStrategy.java:170` reuses `{1}` and leaks nothing today. Fix it by dropping the argument,
   never by renumbering — renumbering creates a default-on full entry dump.
 
