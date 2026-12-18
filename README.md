@@ -13,6 +13,27 @@ To use this connector to a MidPoint instance
 
 There is a Docker test rig with eDirectory and MidPoint under `docker/`; see `docker/README.md`.
 
+## Live synchronization
+
+Live sync finds changes by `modifyTimestamp` and `createTimestamp`; it is the only sync
+strategy this connector has. Set up the resource and the live sync task with these limits
+in mind:
+
+* **Deletions are never reported.** Every change arrives as create-or-update, so accounts
+  deleted in eDirectory are only noticed by reconciliation. Schedule one if deprovisioning
+  depends on it.
+* **The token comes from the clock of the machine running the connector,** not from
+  eDirectory. Keep both on NTP: if the connector host runs ahead of the server, changes made
+  in that gap are skipped.
+* **Do not set `preciseTokenValue` in the resource's `liveSync` capability.** Every change of
+  a run carries the token of the moment the run started, not a position of its own. With
+  the setting, midPoint stores that token when a run is interrupted, and the changes it had
+  not yet received are skipped for good. Without it, which is the default, an interrupted
+  run is simply repeated.
+* **Do not set `batchSize` on the live sync task.** A run that stops at the batch limit
+  keeps the old token, for the same reason. If more changes are pending than the batch
+  size, every run starts over from the same point and never gets past them.
+
 ## Upgrading: LDAPS and StartTLS certificates are now checked
 
 Earlier builds of this fork accepted any server certificate unless told otherwise, and even

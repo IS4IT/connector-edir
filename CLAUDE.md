@@ -151,7 +151,9 @@ real bug that NPE'd every search by DN.
 - **`sync/`** — only `ModifyTimestampSyncStrategy` survives the fork. It hardcodes
   `CREATE_OR_UPDATE`, so **the connector can never report a deletion** via live sync;
   reconciliation is required for deprovisioning. Its token comes from the connector host's clock,
-  not the server's.
+  not the server's, and every delta of a run carries the run's start token, so the tokens are
+  **not precise**: a resource must not set `preciseTokenValue`, and a live sync task must not set
+  `batchSize` (midPoint 4.10 `LiveSynchronizer.updateTokenValue`; README "Live synchronization").
 
 ConnId gives each pooled connector instance its own configuration bean (because
 `AbstractLdapConfiguration` does not implement `StatefulConfiguration`) and never hands one
