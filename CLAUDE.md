@@ -21,8 +21,14 @@ cherry-pickable** (`README.md:6`). Do not repackage, rename or "tidy" them; that
 thing the layout exists to protect.
 
 Before changing a file, know which kind it is. Roughly 18 files under `src/main/java` are
-byte-identical to upstream, 10 differ only by this fork's logging and renames, and 5 (all of
-`edirectory/`) exist only here:
+byte-identical to upstream, 10 differ, and 5 (all of `edirectory/`) exist only here. Eight of
+the 10 differ only by this fork's logging and renames. The other two carry real behaviour
+changes: `AbstractLdapConfiguration` (`required=true` on five more properties, the narrowed
+`synchronizationStrategy.allowedValues`, `Integer` port, `globalTimeout`) and `LdapConstants`
+(`COMMON_ASSOCIATION_PAIRS` deleted). When cherry-picking into either, do not resolve conflicts
+by taking upstream's side — that restores the deleted sync strategies to midPoint's dropdown.
+
+```bash
 
 ```bash
 git diff --quiet refs/remotes/upstream/master HEAD -- <file> && echo IDENTICAL || echo DIFFERS
@@ -30,8 +36,8 @@ git cat-file -e refs/remotes/upstream/master:<file> || echo FORK-ONLY
 ```
 
 A bug in an identical or near-identical file is usually an **upstream** bug and belongs in a PR
-to Evolveum rather than a local patch. `docs/review/98-upstream.md` classifies the known ones
-and groups them into suggested PRs. Note the remote is called `upstream`, and there is also a
+to Evolveum rather than a local patch. `docs/review-2026-09/98-upstream.md` classifies the known
+ones and groups them into suggested PRs. Note the remote is called `upstream`, and there is also a
 local branch literally named `upstream/master`, so refs are ambiguous — always use
 `refs/remotes/upstream/master`.
 
@@ -173,17 +179,31 @@ what `resource-edir.xml` declares, and is the thing that will catch such a chang
 Deploy the bundle jar only — never `connector-edir-<version>-sources.jar`, which
 `maven-source-plugin` leaves alongside it and ConnId fails to parse at startup.
 
-## Existing review
+## Existing reviews
 
-`docs/review/` holds a full code review: per-unit reports, cross-cutting passes, `99-summary.md`
-with a skeptic pass, and `98-upstream.md` classifying which findings belong upstream and grouping
-them into suggested PRs. Check it before re-deriving a finding.
+There are two. **`docs/review-2026-09/` is the current one** — check it before re-deriving a
+finding. It re-verified every finding of the earlier review against the tree at `540b355`, then
+read the code afresh: per-unit reports, cross-cutting passes, `15-tls-hostname-verification.md`,
+`99-summary.md` (ranked top ten, what was fixed by which commit) and `98-upstream.md` (which
+findings belong upstream, grouped into suggested PRs). `docs/review/` is the earlier review at
+`fd4d1c4`, kept as a dated record; the newer one supersedes it.
 
-It is a **snapshot, not a live issue list**. Many findings have since been fixed — see the commits
-following `fd4d1c4` — and one was wrong and reverted. Two are explicitly marked unverified in
-`99-summary.md`: the claim that Apache Directory API 2.1.7 never enables TLS hostname
-verification, and the `connectorRef` OID step in the README migration. Treat anything in there as
-a lead to re-check, not a fact.
+Both are **snapshots, not live issue lists** — check the commits after `cc1e435` for what has
+been fixed since. Line numbers drift; re-check a finding against the code before acting on it.
 
-The most substantial known-open item is reciprocal group membership having no compensation on
+What the current review established that is easy to get wrong:
+
+- **TLS hostname verification is never performed**, in any configuration — confirmed from the
+  api-all 2.1.7, mina-core and JDK sources. `allowUntrustedSsl=false` validates the chain but
+  accepts any subject. Restoring that default did not close it.
+- The README `connectorRef` OID step is needed: midPoint resolves `connectorRef` by stored OID
+  only and never consults the filter (from midPoint 4.10.3 source, not a live test).
+- The fixes after `fd4d1c4` landed almost entirely in `edirectory/` and the tests. The failure-path
+  defects in `search/`, `sync/`, `connection/`, `LdapUtil` and the logging classes are still open,
+  and nearly all of them are upstream code.
+- `SyncStrategy.java:170` reuses `{1}` and leaks nothing today. Fix it by dropping the argument,
+  never by renumbering — renumbering creates a default-on full entry dump.
+
+Known-open items in this fork's own code: `__ENABLE__` with an empty REPLACE delta defaults to
+enabled and re-enables a disabled account; and reciprocal group membership has no compensation on
 partial failure (`EDirectoryLdapConnector`, `postUpdate` → `addGroupMemberShipModifications`).
