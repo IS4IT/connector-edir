@@ -115,6 +115,54 @@ public class TestSearchCompleteness {
         Assert.assertTrue(e.getMessage().contains("empty page"), e.getMessage());
     }
 
+    /**
+     * A paged search that ran to its end is closed by the server (empty cookie). Finishing it
+     * anyway with size 0 and no cookie was a new search: eDirectory returned the whole result a
+     * second time, and each entry was logged at WARN and thrown away.
+     */
+    @Test
+    public void testCompletedPagedSearchIsNotSentAgain() throws Exception {
+        ScriptedConnection connection = new ScriptedConnection(
+                page(entry("cn=a"), entry("cn=b"), pagedDone("c1")),
+                page(entry("cn=c"), pagedDone(null)));
+        RecordingPaged search = paged(connection);
+
+        search.search(BASE, all(), SearchScope.SUBTREE, null);
+
+        Assert.assertEquals(connection.requests, List.of("size=2 cookie=-", "size=2 cookie=c1"),
+                "Requests sent for a paged search that ran to its end");
+    }
+
+    /** Stopped on the first page: the cursor's ABANDON ends it, and nothing is left to finish. */
+    @Test
+    public void testPagedSearchStoppedOnFirstPageIsNotSentAgain() throws Exception {
+        ScriptedConnection connection = new ScriptedConnection(
+                page(entry("cn=a"), entry("cn=b"), pagedDone("c1")));
+        RecordingPaged search = paged(connection);
+        search.stopAt = "cn=a";
+
+        search.search(BASE, all(), SearchScope.SUBTREE, null);
+
+        Assert.assertEquals(search.handled, List.of("cn=a"));
+        Assert.assertEquals(connection.requests, List.of("size=2 cookie=-"),
+                "Requests sent for a paged search stopped on its first page");
+    }
+
+    /** Stopped on a later page: RFC 2696 abandons with size 0 and the last cookie returned. */
+    @Test
+    public void testPagedSearchStoppedLaterIsAbandonedWithItsCookie() throws Exception {
+        ScriptedConnection connection = new ScriptedConnection(
+                page(entry("cn=a"), entry("cn=b"), pagedDone("c1")),
+                page(entry("cn=c"), entry("cn=d"), pagedDone("c2")));
+        RecordingPaged search = paged(connection);
+        search.stopAt = "cn=c";
+
+        search.search(BASE, all(), SearchScope.SUBTREE, null);
+
+        Assert.assertEquals(search.handled, List.of("cn=a", "cn=b", "cn=c"));
+        Assert.assertEquals(connection.requests, List.of("size=2 cookie=-", "size=2 cookie=c1", "size=0 cookie=c1"));
+    }
+
     @Test
     public void testPagedSearchFailsOnReferral() throws Exception {
         ScriptedConnection connection = new ScriptedConnection(page(referralDone()));
@@ -265,6 +313,8 @@ public class TestSearchCompleteness {
 
     private static final class RecordingPaged extends SimplePagedResultsSearchStrategy<EDirectoryLdapConfiguration> {
         final List<String> handled = new ArrayList<>();
+        /** The handler returns false at this entry, as midPoint's does when it has enough. */
+        String stopAt;
 
         RecordingPaged(ConnectionManager<EDirectoryLdapConfiguration> manager, EDirectoryLdapConfiguration configuration,
                 OperationOptions options) {
@@ -273,8 +323,9 @@ public class TestSearchCompleteness {
 
         @Override
         protected boolean handleResult(Entry entry) {
-            handled.add(entry.getDn().getRdn().getName());
-            return true;
+            String rdn = entry.getDn().getRdn().getName();
+            handled.add(rdn);
+            return !rdn.equals(stopAt);
         }
     }
 
@@ -323,6 +374,8 @@ public class TestSearchCompleteness {
 
         private final Deque<List<Response>> pages;
         int searches;
+        /** Each request's paged results control, as "size=N cookie=C" ("-" for none). */
+        final List<String> requests = new ArrayList<>();
 
         @SafeVarargs
         ScriptedConnection(List<Response>... pages) {
@@ -333,6 +386,12 @@ public class TestSearchCompleteness {
         @Override
         public SearchCursor search(SearchRequest searchRequest) {
             searches++;
+            PagedResults paging = (PagedResults) searchRequest.getControl(PagedResults.OID);
+            if (paging != null) {
+                byte[] cookie = paging.getCookie();
+                requests.add("size=" + paging.getSize() + " cookie="
+                        + (cookie == null || cookie.length == 0 ? "-" : new String(cookie, StandardCharsets.UTF_8)));
+            }
             List<Response> page = pages.isEmpty() ? List.of(done(ResultCodeEnum.SUCCESS)) : pages.poll();
             SearchFuture future = new SearchFuture(this, searchRequest.getMessageId());
             try {

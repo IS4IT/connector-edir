@@ -243,7 +243,12 @@ public class SimplePagedResultsSearchStrategy<C extends AbstractLdapConfiguratio
             }
         } while (cookie != null);
 
-        finishSearch(baseDn, filterNode, scope, attributes, sortReqControl);
+        // Only a search that stopped early is still open on the server. One that ran to its end
+        // has no cookie, and a size 0 request without a cookie is not a finish but a new search:
+        // the server would return the whole result again.
+        if (cookie != null) {
+            finishSearch(baseDn, filterNode, scope, attributes, sortReqControl);
+        }
 
         returnConnection();
     }
