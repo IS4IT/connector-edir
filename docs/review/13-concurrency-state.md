@@ -1,153 +1,178 @@
-# 13 — Concurrency & mutable state
+# 13 — Concurrency & state (cross-cutting)
 
-Cross-cutting pass. Whole repo (`src/main/java`, `src/test/java`). Verified against the ConnId
-jars this build actually resolves: `net.tirasa.connid:connector-framework:1.6.0.0-RC1` and
-`connector-framework-internal:1.6.0.0-RC1` (sources jars from the local repository).
+## Method
 
-## 1. The execution model, established from the framework, not assumed
+Whole-repo pass over `src/main/java` hunting for state that escapes the ConnId single-threaded
+model: static mutable fields, instance fields written in one callback and read in another (with
+special attention to the MINA I/O thread), caches shared across pooled connector instances,
+unsynchronized lazy initialization, and per-operation mutation of pooled connections. The two
+load-bearing facts were re-verified directly in this tree: (a) `AbstractLdapConfiguration.java:37`
+declares only `extends AbstractConfiguration` — `StatefulConfiguration` appears nowhere under
+`src/main/java`, so every pooled connector instance owns a private, `SerializerUtil.cloneObject`
+copy of its configuration bean; (b) the `ConnectorBinaryAttributeDetector` is created once per
+`ServerConnectionPool` (`ServerConnectionPool.java:68`) and registered on every connection's
+`LdapConnectionConfig` at `ServerConnectionPool.java:421` (`connectionConfig.setBinaryAttributeDetector(...)`).
+As established from the framework jars, `ConnectionManager` is per connector instance — created in
+`init()` (`AbstractLdapConnector.java:127`), closed and nulled in `dispose()` (`:2210-2223`) — and
+nothing static ever escapes it; pools, `ServerDefinition`s and connections cannot outlive or be
+shared between instances. `git diff --stat fd4d1c4..HEAD -- src/main/java` shows only 4 changed
+files (config, the three eDirectory files), so `AbstractLdapConnector`, `ServerConnectionPool`,
+`ConnectionManager`, the search/sync strategies, `AbstractSchemaTranslator` and the detector are
+byte-identical to the snapshot the prior review examined — prior findings in them are open by
+construction, and each was still re-read rather than assumed.
 
-### What `PoolableConnector` actually guarantees
+## Prior findings — current status
 
-`PoolableConnector` (`org.identityconnectors.framework.spi.PoolableConnector`) is a marker with a
-single method, `checkAlive()`. Its javadoc says nothing about threading. The guarantee does not
-come from the interface — it comes from three concrete mechanisms in
-`connector-framework-internal`:
+1. **`getMemberOfAllowedValues()` live-array write-back — STILL OPEN, still NOT a concurrency
+   defect (minor design smell).** `AbstractSchemaTranslator.java:1789-1796` (`shouldValueBeIncluded`)
+   still calls `configuration.setMemberOfAllowedValues(...)` from the entry→ConnectorObject
+   conversion path when the configured array is empty. Re-verified both halves of the prior
+   verdict: the bean is private per instance (implements clause, item (a) above), and the
+   derivation is idempotent — the write fires only when the array is empty, writes a value derived
+   from `configuration.getBaseContext()` (fixed after `init()`), and an array-reference store is
+   atomic, so even the theoretical shared-config case would write the same value. The
+   "one interface declaration away from being false" caveat stands: adding `StatefulConfiguration`
+   would make the bean shared across pooled instances — but even then the write is idempotent and
+   constant, so the residual risk is a benign same-value race, not corruption. Report remains a
+   minor design smell (a read path mutating the configuration object), not a defect.
 
-1. **`LocalConnectorInfoImpl.isConnectorPoolingSupported()`** returns
-   `PoolableConnector.class.isAssignableFrom(connectorClass)`. It is derived from the class, not
-   from configuration, so a deployer (midPoint included) cannot switch pooling off for
-   `EDirectoryLdapConnector`. The pooled path is the only path.
+2. **`syncStrategy` cache pins a discarded schema — STILL OPEN (minor, upstream-inherited).**
+   First reported in `fd4d1c4:docs/review/01-core-connector.md:29` and re-verified still open in
+   `docs/review/01-core-connector.md:21`. From the concurrency angle this is the one
+   per-instance derived-state cache that survives the deliberate schema reset:
+   `chooseSyncStrategy()` (`AbstractLdapConnector.java:1933-1948`) lazily creates the strategy once
+   and caches it in an instance field, while `SyncStrategy` stores `schemaManager` and
+   `schemaTranslator` as `final` fields (`SyncStrategy.java:53-54`, captured at construction,
+   `AbstractLdapConnector.java:1952`). `cleanupBeforeTest()` (`:215-218`) and `schema()` (`:482-483`)
+   null the connector's `schemaManager`/`schemaTranslator` to force a fresh schema read, and the
+   next operation re-creates them and re-points the pools and the detector — but never `syncStrategy`.
+   Concrete cross-use interleaving: `init()` → first `sync()`/`getLatestSyncToken()` caches a
+   strategy bound to translator T1/manager M1 → operator runs "Test connection" (`test()` →
+   `cleanupBeforeTest()`) → midPoint re-reads the schema → any search/create now runs on the fresh
+   T2/M2 (full re-fetch from the server) → every subsequent `sync()` still translates entries with
+   T1/M1. `prepareConnIdSchema()` in the same `sync()` call even materializes T2, so one call uses
+   two translators. Behaviour is identical while the server schema is unchanged — which is the
+   normal case — but a schema extension deployed between the two snapshots is invisible to live
+   sync (new attributes silently dropped from deltas, wrong value types) until the connector
+   restarts. Fix: null `syncStrategy` in `cleanupBeforeTest()`, `schema()` and `dispose()` (the
+   last one because it leaves the strategy holding a closed `ConnectionManager`).
 
-2. **`ConnectorAPIOperationRunnerProxy.invoke()`** brackets *one whole API operation* with
-   `pool.borrowObject()` … `poolEntry.close()` in a `finally`. `SearchImpl` and `SyncImpl` are
-   plain `ConnectorAPIOperationRunner`s that call `executeQuery(...)` / `sync(...)` synchronously
-   on the calling thread; the framework spawns no threads and hands off to no executor. So every
-   `ResultsHandler` / `SyncResultsHandler` callback runs inside the borrow window, on the
-   borrowing thread.
+3. **Failed bind leaks the fresh connection and the runAs variant tears down the pooled one —
+   STILL OPEN.** Prior blocker #5, state-bookkeeping half, unchanged and re-confirmed:
+   `connectServer` (`ServerConnectionPool.java:426-446`) calls
+   `closeServerConnection(serverDef, "failed bind", e)` at `:435` on a fresh connection that was
+   never stored — `serverDef.setConnection(connection)` happens only at `:444` after a successful
+   bind — so the close act operates on the *old* (or absent) slot connection and the new one leaks
+   socket, TLS session and MINA processor thread. The runAs twin at `:624-625`
+   (`createSpecialConnectionBind`) additionally closes the shared pooled connection of that server
+   (`serverDef.getConnection()`), so a wrong runAs password destroys a healthy pooled connection
+   that the next non-runAs operation has to rebuild. `ServerDefinition.connection` is the only
+   bookkeeping mechanism for connections; both paths let a connection escape it.
 
-3. **`ObjectPool`** hands out exclusive ownership. Idle instances live in a
-   `ConcurrentLinkedQueue`; `borrowIdleObject()` takes them with `poll()`, and the eviction path
-   in `returnObject()` takes them with `remove(entry)` and only disposes when `remove` returned
-   `true`. Both are atomic against each other on a `ConcurrentLinkedQueue`, so an instance cannot
-   be simultaneously borrowed by one thread and disposed by another. `makeObject()` is guarded by
-   a semaphore (`totalPermit`, default `maxObjects = 10`); on exhaustion `borrowObjectNoTest()`
-   waits and then throws `ConnectorException("TimeOut")` — it never duplicates an instance.
+4. **runAs special connection on the reconnect path → `IllegalStateException` — STILL OPEN
+   (minor).** Reported in `docs/review/04-connection.md:42`; re-verified as a
+   connection-bookkeeping (cross-use) issue rather than a thread issue: `findServerDefinition`
+   (`ServerConnectionPool.java:216-226`) matches connections by slot identity, and special
+   runAs-bind connections are never stored in a slot, so any mid-operation failure on them routed
+   through `getConnectionReconnect` (`:278-281`) throws
+   `IllegalStateException("No server for connection, probably a connector bug")` instead of
+   reconnecting — concretely reachable on the opportunistic root-DSE bootstrap
+   (`ConnectionManager.java:142`) on the first operation after `init()` when runAs credentials are
+   supplied and the root-DSE read times out. The real failure (timeout) is masked and no failover
+   is attempted. The same catch in `ConnectionManager.getConnection` (`:135-153`) that aborts on a
+   plain `LdapException` never returns the special connection — the prior "drops a connection"
+   resource item, still open, only a hard leak under `runAsStrategy=bind`.
 
-So: **midPoint's connector pool cannot hand the same connector instance to two threads at once.**
-Concurrency against one resource is expressed as up to `maxObjects` *distinct* connector
-instances, each single-threaded for the duration of one API operation. `checkAlive()` is called
-from `ObjectPool.borrowObject()` on an entry already removed from the idle queue, i.e. by the
-owning thread. `dispose()` is only ever called on an entry that has been removed from the idle
-queue (`disposeAllObjects()` and `shutdown()` explicitly leave active objects alone). There is no
-lifecycle callback that races an in-flight operation.
+## New findings
 
-### Is the configuration object shared between instances?
+1. `minor | search/SimplePagedResultsSearchStrategy.java:114-122 (twin: search/VlvSearchStrategy.java:157-165) | a mid-search timeout replays connection A's RFC 2696 cookie on the fresh connection B, so the paged continuation either fails with an error result or restarts the search | reset `cookie = null` (and `setCompleteResultSet(false)`, or fail the search) in the `connectionReconnect` branch instead of `continue OUTER` with the stale cookie`
 
-This is the part that would break everything if it went the other way, and it is the part the
-per-unit reviewer did not check. `ConnectorPoolManager.ConnectorPoolHandler.makeObject()`
-branches on `localConnectorInfo.isConfigurationStateless()`, which is
-`!StatefulConfiguration.class.isAssignableFrom(connectorConfigurationClass)`.
+   Interleaving (cross-**use**, not cross-thread — the paged-search state belongs to one connection
+   and is replayed on another): SPR is the paging strategy this connector suggests first
+   (`EDirectoryLdapConnector.discoverConfiguration`, `:373-377`). midPage runs a paged
+   reconciliation search; page 2's `searchCursor.next()` throws `LdapConnectionTimeOutException`
+   (`SimplePagedResultsSearchStrategy.java:114`). The handler calls
+   `connectionReconnect(baseDn, e)` (`SearchStrategy.java:278-284`), which obtains a brand-new
+   connection (new socket, TLS session, fresh bind) and returns it via `incrementRetryAttempts()` →
+   `continue OUTER` (`:120-122`). The next iteration rebuilds the request via
+   `prepareSearchRequest`, which fills the PagedResults control with the unchanged instance field
+   `cookie` — the server-chosen token minted on the now-dead connection. RFC 2696 makes cookie
+   validity a server-side property; eDirectory does not carry a paged context across connections,
+   so the request either fails (`unwillingToPerform`/`protocolError` → whole search aborts despite
+   pages already delivered) or is treated as a cookie-less new search — re-delivering page 1 to the
+   midPoint handler as duplicates inside the same `executeQuery`. The in-code TODO at `:197-199`
+   flags exactly this shape ("Will the cookie be useful in a new connection?") — but only on the
+   *dead* `ReconnectException` branch; the *live* timeout path at `:120-122` has the defect with no
+   guard. VLV is identical with `contextId`: `VlvSearchStrategy.java:157-165` keeps `cookie`
+   across `connectionReconnect` (only the `BUSY` branch at `:278-283` resets it — and that reset is
+   the correct pattern for both).
 
-`AbstractLdapConfiguration extends AbstractConfiguration`, and `AbstractConfiguration implements
-Configuration` only — **not** `StatefulConfiguration`. Therefore the stateless branch is taken and
-every pooled instance gets its own bean from `JavaClassProperties.createBean(...)`, whose
-`mergeIntoBean2` does `value = SerializerUtil.cloneObject(value)` before each setter call
-(comment in ConnId: *"some value types such as arrays are mutable. make sure the config object has
-its own copy"*). So each connector instance owns a private configuration bean **and private
-copies of every array property**, including `memberOfAllowedValues`, `servers`,
-`operationalAttributes`.
+## Verified clean
 
-The only `Configuration` instance that *is* shared across threads is the one lazily created in
-`OperationalContext.getConfiguration()` (correctly double-checked behind `synchronized` on a
-`volatile` field). ConnId uses it for `ValidateApiOp` — `ValidateImpl.validate()` calls
-`getOperationalContext().getConfiguration().validate()`. `AbstractLdapConfiguration.validate()`
-(line 1244) reads `host`, `port`, `baseContext` and throws; it mutates nothing. Concurrent
-`validate()` calls on that shared bean are therefore harmless. That bean is never handed to a
-connector instance, so `recompute()` never runs on it.
+Checked and found clean, recorded so it is not re-derived:
 
-### Verdict on the per-unit reviewer's conclusion
-
-**The conclusion is right. The stated reason is incomplete on all three of its clauses.**
-
-- *"because the connector is a `PoolableConnector`"* — being poolable is not itself a safety
-  property; it is `ObjectPool`'s exclusive borrow plus the borrow-for-the-whole-operation shape of
-  `ConnectorAPIOperationRunnerProxy` that make it one. If ConnId had chosen a
-  borrow-per-method-call model, the streaming search handler would have been unsafe.
-- *"`ConnectionManager` is per-instance"* — true (`init()` line 127 constructs a fresh one per
-  connector instance), but the load-bearing fact is that the **configuration bean** is per-instance
-  too, which follows from `AbstractLdapConfiguration` not implementing `StatefulConfiguration`.
-  That is a one-word change away from being false, and nothing in the code says so.
-- *"there is no static state"* — there is. `AbstractSchemaTranslator.SYNTAX_MAP` (line 76) and
-  `STRING_ATTRIBUTE_NAMES` (line 75) are mutable containers; `SystemSchemaLoader.RESOURCE_MAP`
-  (line 61); `EDirTestSupport.FILE_PROPERTIES` (line 64) and `RUN_ID` (line 75). All of them are
-  written **only** from static initialisers and read-only afterwards — I checked every write site
-  — so JVM class-initialisation safe publication covers them and they are genuinely fine. But the
-  claim as stated was not verified.
-
-### The one genuinely multi-threaded surface, which nobody has flagged
-
-`ConnectorBinaryAttributeDetector` is installed on every connection via
-`LdapConnectionConfig.setBinaryAttributeDetector()` (`ServerConnectionPool` line 421). The Apache
-Directory API calls it from `LdapMessageContainer.isBinary(String)` — that is the ASN.1 decoder,
-which under `api-ldap-net-mina` runs on the **MINA I/O processor thread**, not the ConnId
-operation thread. So `ConnectorBinaryAttributeDetector.isBinary()` →
-`AbstractSchemaTranslator.isBinaryAttribute()` genuinely executes off-thread, concurrently with
-connector code that is iterating a `SearchCursor`.
-
-I traced what that path touches: `getLdapAttributeName()` (pure string work), the connector's
-`SchemaManager` (read-only registry lookups on a manager that is fully built before any search
-starts), `STRING_ATTRIBUTE_NAMES` (static, class-init), `isBinarySyntax`/`isStringSyntax`
-(constant comparisons). All read-only against effectively-immutable state. The one mutable field
-crossing the thread boundary is `ConnectorBinaryAttributeDetector.schemaTranslator`, written
-non-`volatile` by `ServerConnectionPool.setSchemaTranslator()` (line 77) on the operation thread.
-I could not construct a schedule where a stale read is observable: the field is only written while
-the connection is idle (from `initializeSchemaTranslator()`, never mid-operation), and the
-operation thread's next MINA write goes through the session's concurrent write queue, which
-supplies the happens-before edge before any response is decoded. Per the finding rules that makes
-it not a finding — but it is one non-`volatile` keyword away from being one, and the class carries
-no comment saying it is touched by another thread. Cheap insurance:
-`private volatile AbstractSchemaTranslator<C> schemaTranslator;` in
-`ConnectorBinaryAttributeDetector` and `ServerConnectionPool`.
-
-### Things checked and cleared (no finding)
-
-- **`recompute()` idempotency.** `AbstractLdapConfiguration.recompute()` (line 1277) and
-  `EDirectoryLdapConfiguration.recompute()` (line 106) are every-branch null-guarded
-  (`if (x == null) x = default`) and the 3.3 compatibility block self-disables once
-  `globalTimeout` is set. Repeated calls are a no-op. `init()` is the only caller, once per
-  instance.
-- **Configuration mutated after `validate()`/`recompute()`.** One site exists:
-  `AbstractSchemaTranslator.shouldValueBeIncluded()` line 1795 writes
-  `configuration.setMemberOfAllowedValues(new String[]{ configuration.getBaseContext() })` during
-  a search, into the array that `AbstractLdapConfiguration.getMemberOfAllowedValues()` (line 1158)
-  hands out live. This is real, and it is ugly, but it is **not** a concurrency defect and I could
-  not build a concrete failure from it: the array is that connector instance's private copy (see
-  above), the derivation is idempotent, and the value is read nowhere else. The one crash it can
-  produce — `baseContext == null` giving `{null}` and then NPE in
-  `.filter(Predicate.not(String::isEmpty))` — throws on the *first* call regardless of the
-  write-back, so the write-back is not the cause. Recorded here so the next reviewer does not have
-  to re-derive it.
-- **Iteration over a collection modified in the same loop.** Scanned every for-each in
-  `src/` against its own receiver (including `keySet()`/`values()`/`entrySet()` forms). No hits.
-  The three near-misses are all safe: `scrapeOriginalMembershipAttrs` uses `removeIf`
-  (`AbstractSchemaTranslator` line 260), `determineAttributesToGet` uses an explicit
-  `Iterator.remove()` (line 2319), and `retrieveValuesToReplace` (`AbstractLdapConnector` line
-  1609) mutates a list built fresh by `saturateReferenceAttributeValues`, not the caller's delta.
-- **Association-set lazy init.** `getObjectAssociationSets()` / `getSubjectAssociationSets()`
-  (`AbstractSchemaTranslator` lines 2612/2624) return `null` when `managedAssociationPairs` is
-  empty, and several callers dereference the result immediately. Every one of those call sites is
-  guarded by `!ArrayUtils.isEmpty(...getManagedAssociationPairs())` (lines 1457, 2325;
-  `AbstractLdapConnector` lines 957, 1307), so the NPE is unreachable. Fragile, but not a finding.
-- **No threading primitives anywhere in `src/`.** Zero occurrences of `Thread`, `Executor`,
-  `Timer`, `ThreadLocal`, `synchronized`, `volatile`, `Atomic*` or `java.util.concurrent`. That is
-  consistent with, and appropriate for, the model above.
-
-## 2. Findings
-
-```
-major | src/main/java/com/evolveum/polygon/connector/ldap/AbstractLdapConnector.java:1934 | syncStrategy is cached for the life of the pooled instance and pins the SchemaManager + SchemaTranslator captured at first sync (SyncStrategy stores both as final fields, lines 53-54); schema() lines 482-483 and cleanupBeforeTest() lines 216-217 replace those on the connector but leave syncStrategy alone, so a livesync run on an instance that has since served a schema() sees the old schema — an object class added after the refresh makes ModifyTimestampSyncStrategy.sync() line 81 get null from findObjectClassInfo() and throw "No definition for object class", while a search for the same class succeeds | null syncStrategy wherever schemaManager/schemaTranslator are nulled (schema(), cleanupBeforeTest(), dispose())
-major | src/main/java/com/evolveum/polygon/connector/ldap/connection/ServerConnectionPool.java:625 | when the runAs bind fails, createSpecialConnectionBind() closes the ServerDefinition's shared pooled connection (closeServerConnection sets serverDef.setConnection(null), line 337) instead of the runAs connection it just opened on line 621 — so one wrong runWithPassword both leaks an open, bound-less LDAP connection that no code path can ever reach again and tears down the connection every other operation on that server is using | close the local `connection` variable in the catch block, and leave serverDef.getConnection() untouched
-minor | src/main/java/com/evolveum/polygon/connector/ldap/connection/ConnectionManager.java:424 | lazy init of supportedControls leaves the field null when root DSE carries no supportedControl attribute (ACL-restricted eDirectory), so getSupportedControls() line 404 returns null and AbstractSchemaTranslator.translateSchema() line 149 dies with a bare NullPointerException instead of a diagnosable error; getSupportedControls() also re-runs parseSupportedControls() on every call, re-fetching root DSE each time | set supportedControls to an empty list in the else-less branch so the warning is the whole story and the lazy init actually completes
-minor | src/main/java/com/evolveum/polygon/connector/ldap/connection/ConnectionManager.java:401 | derived-capability caches are never invalidated: supportedControls and rootDse (line 61) are populated from whichever server answered first and survive failover, and test() line 335 refreshes rootDse without re-parsing supportedControls; AbstractLdapConnector.usePermissiveModify / useTreeDelete (lines 101-102) are likewise computed once and never reset — with a multi-server config where the primary supports simple paged results and the failover target does not, every paged search after the failover sends an unsupported control to a server the connector still believes supports it | reset supportedControls (and the two Boolean caches) whenever the active server changes and in test()
-minor | src/test/java/com/evolveum/polygon/connector/ldap/EDirTestSupport.java:261 | purgePreviousRuns() deletes every cn=test-* object in the configured containers whose name does not contain this JVM's RUN_ID, so two test runs against the same eDirectory (two developers on the shared docker rig, or two CI jobs) have the later run's purge delete the earlier run's fixtures mid-flight, failing it with UnknownUidException; the "no suite purges another's objects" comment on line 75 only holds within one JVM, which the default surefire config happens to give but nothing enforces | scope the purge by age (skip objects whose RUN_ID timestamp is within the last hour) rather than by "not mine"
-```
+- **No static mutable state anywhere.** All `static` members are `static final` constants, static
+  final Loggers, or static methods. The two static collections — `SYNTAX_MAP`
+  (`AbstractSchemaTranslator.java:76`) and `STRING_ATTRIBUTE_NAMES` (`:75`) — are populated
+  exclusively in the static initializer (`:2471-2610`) and read-only afterwards, so class
+  initialization provides safe publication to all threads including the MINA I/O thread.
+- **Per-instance ownership chain.** `init()` creates the `ConnectionManager`; its constructor
+  builds the pools and `ServerDefinition`s from the per-instance configuration bean; no static,
+  SPI lookup or framework holder references any of them; `dispose()` closes and nulls the whole
+  chain. Pools cannot outlive one connector instance, and no two instances share anything.
+- **The MINA I/O thread's only connector-owned reachable state is
+  `ConnectorBinaryAttributeDetector.schemaTranslator`** (plain field, `ConnectorBinaryAttributeDetector.java:28`).
+  No interleaving failure exists for it: the connector never has two requests in flight on one
+  connection (every API call is synchronous), the field is written only on the operation thread
+  between completed request/response cycles (`initializeSchemaTranslator`,
+  `AbstractLdapConnector.java:469-472`, and after `test()`/`schema()` resets), and every read on
+  the I/O thread happens while processing a message enqueued after the write through the API's
+  synchronized session handoff, which supplies the happens-before edges. The `null` window during
+  the initial schema fetch is intended (`isBinary` returns `false`, `:36-39`). Formally
+  unsynchronized, practically serialized; no failing interleaving found.
+- **No runtime schema mutation.** The schema registries the detector walks (`isBinaryAttribute`,
+  `AbstractSchemaTranslator.java:1181-1223`) are loaded once in `initializeSchemaManager`
+  (`AbstractLdapConnector.java:332-439`) before the translator is ever published. `createFauxAttributeType`
+  (`AbstractSchemaTranslator.java:623-628`) builds a detached `AttributeType` and registers nothing;
+  `patchSchemaManager` is a no-op in this fork; `connection.setSchemaManager`/`loadSchema` are
+  commented out (`AbstractLdapConnector.java:401-402`).
+- **Pooled-connection per-operation state.** No `bind`, `unBind`, `setTimeLimit`, `setSizeLimit`,
+  `setSchemaManager` or `loadSchema` call reaches a pooled connection outside the pool's
+  connect/close paths (grep-verified); `isAuthenticated` is established once at connect and never
+  re-evaluated per operation. `returnConnection` no-ops for slot connections by design
+  (`ServerConnectionPool.java:645-666`), so "handing the connection to the next operation" is the
+  intended cross-use.
+- **`ServerConnectionPool.getConnection` bookkeeping** (`:116-214`): `attempt` is reset at the top
+  of every call (`:120-122`), so the was-tried state cannot leak between invocations; `active` and
+  `downTimestamp` persist by design (server stickiness and failover back-off); the `servers` list
+  is final and mutated only during construction; `closeServerConnection` nulls the slot after
+  close; `reconnect` tears down before re-opening within a single call.
+- **Strategy objects.** All three search strategies are created per operation
+  (`chooseSearchStrategy`/`getDefaultSearchStrategy`, `AbstractLdapConnector.java:825-907`); their
+  mutable fields (`cookie`, `lastListSize`, `retryAttempts`, `connection`, counters,
+  `isCompleteResultSet`) are per-search. `ModifyTimestampSyncStrategy` holds no per-sync state
+  (`useTimestampFraction` is constructor-set). `ConnectionLog`, `OperationLog`, `LdapUtil`,
+  `ErrorHandler`, `GuardedStringValue`, `LdapObjectClasses`, `LdapFilterTranslator`,
+  `EDirectoryLdapFilterTranslator`, `EDirectorySchemaTranslator` and `EDirectoryLdapConnector`
+  carry no mutable instance state; `ReferenceAttributeTranslator` is created per object
+  translation (`AbstractSchemaTranslator.java:1460`).
+- **`ConnectionManager.rootDse`/`supportedControls`** and the derived
+  `usePermissiveModify`/`useTreeDelete` caches (`AbstractLdapConnector.java:491-533`) live for the
+  instance lifetime — by-design staleness, not a defect for a single eDirectory tree, whose
+  replicas report the same control set.
+- **Association-set lazy init** (`getObjectAssociationSets`/`getSubjectAssociationSets`,
+  `AbstractSchemaTranslator.java:2612-2634`) is unsynchronized but per-instance, called only from
+  the single operation thread, and idempotent (`constructAssociationSets` derives both maps from
+  the configuration alone); `saturateAssociationHolders` (`:326-368`) mutates only per-instance
+  holders during schema translation.
+- **`SystemSchemaLoader`**: `RESOURCE_MAP` is a static final immutable map; the instance schema is
+  built in the constructor; a fresh loader per `initializeSchemaManager` call. Stream handling
+  matches the prior review's clean verdict.
+- **Dead declarations with no effect:** `SimplePagedResultsSearchStrategy.java:61` declares a
+  `private LdapNetworkConnection connection` that shadows `SearchStrategy`'s protected field and is
+  never assigned (the inherited field is used throughout); `VlvSearchStrategy.java:279`
+  (`if (connection == null)`) is unreachable after `connectionReconnect` (which throws rather than
+  return null). `brutalSearch` (`ConnectionManager.java:237-245`) has no callers in this fork.
+- **No threads, ThreadLocals or executors** are started anywhere under `src/main/java` — the MINA
+  I/O threads of the Directory API are the only foreign threads, reached solely through the
+  connection objects analysed above.

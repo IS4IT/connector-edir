@@ -36,7 +36,7 @@ git cat-file -e refs/remotes/upstream/master:<file> || echo FORK-ONLY
 ```
 
 A bug in an identical or near-identical file is usually an **upstream** bug and belongs in a PR
-to Evolveum rather than a local patch. `docs/review-2026-09/98-upstream.md` classifies the known
+to Evolveum rather than a local patch. `docs/review/98-upstream.md` classifies the known
 ones and groups them into suggested PRs. Note the remote is called `upstream`, and there is also a
 local branch literally named `upstream/master`, so refs are ambiguous — always use
 `refs/remotes/upstream/master`.
@@ -182,19 +182,18 @@ what `resource-edir.xml` declares, and is the thing that will catch such a chang
 Deploy the bundle jar only — never `connector-edir-<version>-sources.jar`, which
 `maven-source-plugin` leaves alongside it and ConnId fails to parse at startup.
 
-## Existing reviews
+## Existing review
 
-There are two. **`docs/review-2026-09/` is the current one** — check it before re-deriving a
-finding. It re-verified every finding of the earlier review against the tree at `540b355`, then
-read the code afresh: per-unit reports, cross-cutting passes, `15-tls-hostname-verification.md`,
-`99-summary.md` (ranked top ten, what was fixed by which commit) and `98-upstream.md` (which
-findings belong upstream, grouped into suggested PRs). `docs/review/` is the earlier review at
-`fd4d1c4`, kept as a dated record; the newer one supersedes it.
+`docs/review/` holds a full code review — check it before re-deriving a finding. It re-verified
+every finding of an earlier review (`fd4d1c4`, removed; `git show fd4d1c4:docs/review/<file>`)
+against the tree at `540b355`, then read the code afresh: per-unit reports, cross-cutting passes,
+`15-tls-hostname-verification.md`, `99-summary.md` (ranked top ten, what was fixed by which
+commit) and `98-upstream.md` (which findings belong upstream, grouped into suggested PRs).
 
-Both are **snapshots, not live issue lists** — check the commits after `cc1e435` for what has
+It is a **snapshot, not a live issue list** — check the commits after `cc1e435` for what has
 been fixed since. Line numbers drift; re-check a finding against the code before acting on it.
 
-What the current review established that is easy to get wrong:
+What the review established that is easy to get wrong:
 
 - **TLS hostname verification is never performed**, in any configuration — confirmed from the
   api-all 2.1.7, mina-core and JDK sources. `allowUntrustedSsl=false` validates the chain but

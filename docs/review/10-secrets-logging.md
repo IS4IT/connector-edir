@@ -1,85 +1,39 @@
-# Secrets & logging — cross-cutting pass
+# 10 — Secrets & logging (cross-cutting)
 
-## Verdict
+## Method
 
-The core design is sound and inherited from upstream: the bind password and account
-passwords stay inside `GuardedString` for their whole journey through the connector,
-`GuardedStringValue` deliberately defers decryption to the last moment before the wire,
-and the two decryption points (`processEntryBeforeCreate`, `processModificationsBeforeUpdate`)
-sit after the request-logging calls on the happy path. `ServerDefinition.toString()`,
-`ServerDefinition.dump()` and `LdapUtil.formatConnectionInfo()` all omit the password,
-no configuration class has a `toString()` that could leak one, nothing writes to
-`System.out`/`System.err` outside a unit test, and no real credential has ever been
-committed to this repository. What is weak is everything downstream of decryption: once
-a `GuardedString` has been turned into plaintext the connector treats the result as an
-ordinary attribute value, and the only thing standing between that value and the log —
-or an exception message midPoint persists — is a single exact-name comparison against
-`passwordAttribute`. That single-name mask is the real hole, and it is compounded by a
-recurring habit of gating a log call on one logger's level while emitting through
-another's. Nothing here is a blocker on its own, but the modify error path is one
-misconfigured attribute away from writing a live credential to disk at ERROR level.
+Traced every path where credentials and decrypted attribute values can surface: all GuardedString decrypt sites
+(`rg GuardedString`), every log statement that formats an `Entry`/`Modification`/message object, exception-message
+construction that midPoint persists, the message catalogs, config property types, and the test rig. Prior findings
+from `fd4d1c4:docs/review/99-summary.md` re-checked line by line; `git diff fd4d1c4..HEAD --name-only` shows no shared base
+class changed, so all shifts come from the `edirectory/` and test commits (`d63a42b` is the only secrets-relevant one).
 
-## Findings
+## Prior findings — current status
 
-major | src/main/java/com/evolveum/polygon/connector/ldap/AbstractLdapConnector.java:1911 | `isSensitiveAttribute()` masks exactly one attribute name (`configuration.getPasswordAttribute()`, default `userPassword`), so any *other* attribute midPoint sends as a `GuardedString` — an eDirectory `nspmDistributionPassword` write while `passwordAttribute=userPassword`, or the reverse when the universal password is the managed one — is decrypted in place by `processModificationsBeforeUpdate` (:1833) and then printed in full cleartext by `dumpModifications()` on the failure paths at :1695 (`LOG.error`, on by default, no level guard) and :1705, and by `EDirectoryLdapConnector:195`/`:196` | replace the single-name comparison with a set-valued check (a `sensitiveAttributes` config property, seeded with the eDirectory credential attributes `userPassword`, `nspmDistributionPassword`, `nspmPassword`), and mask on value *type* too — treat any value that arrived as a `GuardedStringValue` as sensitive regardless of attribute name
+1. **blocker | src/main/java/com/evolveum/polygon/connector/ldap/AbstractLdapConnector.java:1065 | OPEN (unchanged).** `processEntryBeforeCreate` decrypts the password in place at `:1057`, then `OperationLog.logOperationReq(connection, "Add REQ Entry:\n{0}", entry)` logs the whole entry with the cleartext password. `logOperationReq` gates on `isInfo()` and emits at INFO (`OperationLog.java:53-59`) — INFO is exactly the level an operator raises to diagnose provisioning failures, i.e. when creates happen. A reader of the connector log sees the new account's password in full. The adjacent modify path guards the equivalent dump pre-decryption behind `LOG.isOk()` with an explicit hazard comment (`:1669-1678`). Fix: log the Add REQ before `processEntryBeforeCreate` and behind `LOG.isOk()`, or pass the entry through the same `dumpModifications`/`isSensitiveAttribute` masking used on the modify path.
 
-major | src/main/java/com/evolveum/polygon/connector/ldap/AbstractLdapConnector.java:1705 | the ConnId exception message is built as `"Error modifying LDAP entry "+dn+": "+dumpModifications(modifications)`, i.e. every non-masked attribute value of the failed modify — post-decryption — is embedded in an exception midPoint stores in the shadow's operation result and renders in the GUI and audit trail, so the exposure survives log rotation and any log-level change; `EDirectoryLdapConnector:196` does the same for the password-constraint case | put only the DN, the attribute *names* and the LDAP result code in the exception message; keep `dumpModifications()` for the log only
+2. **major | src/main/java/com/evolveum/polygon/connector/ldap/AbstractLdapConnector.java:1705 | PARTIALLY FIXED — remainder open.** `d63a42b` fixed the common case: the eDirectory constraint-violation path now puts attribute *names* only into the ConnId exception (`EDirectoryLdapConnector.java:212-213`, with a comment naming the midPoint shadow/audit persistence). But that override only intercepts `CONSTRAINT_VIOLATION` whose diagnostic mentions "password"; every other failed modify (e.g. `NO_SUCH_OBJECT`, `INSUFFICIENT_ACCESS_RIGHTS`, `OBJECT_CLASS_MODS_PROHIBITED`) falls through to `super.processModifyResult` → `"Error modifying LDAP entry "+dn+": "+dumpModifications(modifications)`. The modifications list was decrypted in place by `processModificationsBeforeUpdate` (`:1833-1853`), and `dumpModifications` masks only the one configured `passwordAttribute` (`:1885`, `:1910-1912`; default `userPassword`, `AbstractLdapConfiguration.java:1281-1282`). midPoint persists this message in the shadow operation result and renders it in GUI/audit, surviving log rotation. Reader sees every non-password attribute value in the failed delta (and the password too if `passwordAttribute` is misconfigured). Fix: make the base-class messages use attribute names/counts like `modifiedAttributeNames` in the eDirectory override.
 
-minor | src/main/java/com/evolveum/polygon/connector/ldap/connection/ServerConnectionPool.java:530 | `bindRequest.setCredentials(new String(chars))` copies the eDirectory service-account bind password — and, on the `runAs` path at :623, an end user's password — out of the `GuardedString` into an immutable `String` that cannot be zeroed, and `BindRequestImpl` then keeps it as a `byte[]` it never wipes; the `char[]` the accessor was handed is cleared on return but these two copies are not, so any midPoint heap dump taken for support contains the directory admin password in cleartext | call `setCredentials(byte[])` with a UTF-8 array built from `chars`, and `Arrays.fill(..., (byte) 0)` it once `connection.bind(bindRequest)` returns
+3. **minor | src/main/java/com/evolveum/polygon/connector/ldap/connection/ServerConnectionPool.java:530 | OPEN (unchanged).** `bindPassword.access(... new String(chars))` copies the bind password into an immutable `String` handed to `BindRequestImpl`, which encodes its own `byte[]`; neither the accessor's `char[]` nor the request's copy is ever zeroed, so cleartext persists on the heap until GC. Same on the runAs path (`:617-618` → same `bind`). Exposure requires a heap dump; largely forced by the Directory API's `setCredentials(String|byte[])` signature. Fix: after `connection.bind()`, null the request's credentials and document the residual window; a full fix needs an upstream API accepting `char[]`.
 
-minor | src/main/java/com/evolveum/polygon/connector/ldap/search/SearchStrategy.java:199 | the full-entry dump is gated on `LOG.isOk()` — DEBUG on `SearchStrategy`'s own logger — but emitted through `OperationLog.logOperationRes`, which stamps the record INFO under a *different* logger; enabling DEBUG for the search package therefore writes complete directory entries (including the password attribute whenever `passwordReadStrategy=readable`) as INFO-level records, which a level-based appender or redaction filter configured for INFO will forward. Same mismatch at `ModifyTimestampSyncStrategy.java:145` and `AbstractLdapConnector.java:1669` | emit at the level the guard tests — add debug-level variants to `OperationLog`, or gate these call sites on `OperationLog.isLogOperations()` so guard and emit agree
+4. **major | src/main/java/com/evolveum/polygon/connector/ldap/AbstractLdapConfiguration.java:227 | OPEN (unchanged).** `private String[] servers` — a secondary server line like `host=...;bindPassword=secret` is a plain non-confidential `String[]` config property, so midPoint stores, displays unmasked, exports and audits the resource with the secondary-server bind password in cleartext, unlike the guarded top-level `bindPassword`. (The in-memory parse itself is fine — `ServerDefinition.java:194-204` wraps it in a `GuardedString`.) Fix: document that server lines must not carry `bindPassword` and inherit the guarded property instead, or add a companion GuardedString-typed property per server.
 
-## Checked and clean
+5. **TRAP — verified still true, leaks nothing today.** `sync/SyncStrategy.java:170-171`: the format `"Search for {0} in {1} (scope {2}) returned more than one entry:\n{1}"` reuses `{1}` (baseDn) and never references arg `{3}` (`searchCursor.get()`, the full second entry). It prints only filter/base/scope. Renumbering to include the entry — the "obvious" fix — would create a default-on (`LOG.error`) full-entry dump on the `resolveDn` path that every update, rename and delete takes with `uidAttribute=GUID`. Do not renumber; drop the unused argument.
 
-- **`GuardedString.toString()`** — ConnId does not override it, so `GuardedStringValue`'s
-  `super(attributeType, val.toString())` (`GuardedStringValue.java:36`) stores the harmless
-  `org.identityconnectors.common.security.GuardedString@<hash>` as the value's string form.
-  The pre-decryption dumps at `AbstractLdapConnector:1054` and `:1670` therefore print that
-  placeholder, not the password. It looks alarming; it is not.
-- **`BindRequestImpl.toString()`** in Apache Directory API 2.1.7 prints
-  `(omitted-for-safety)` in place of both simple and SASL credentials, so the bind request
-  cannot leak through the library's own DEBUG logging of the outgoing message.
-- **`@ConfigurationProperty` on `getBindPassword()`** (`AbstractLdapConfiguration.java:673`)
-  has no `confidential = true`, but that flag is irrelevant here: midPoint maps a
-  `GuardedString`-typed property to `ProtectedStringType` by Java type, so the value is
-  encrypted at rest regardless. (The `servers` line is a different story — already reported.)
-- **`GuardedString.access` call sites** — all five (`ServerConnectionPool:527`,
-  `AbstractLdapConnector:1840` and `:1861`, `AbstractSchemaTranslator:1986`) keep the
-  plaintext inside the accessor body. `ServerConnectionPool`'s anonymous subclass of
-  `GuardedStringAccessor` overrides `access()` without calling `super`, so the base class's
-  retained `clearChars` field stays null — correct, though it depends on nobody ever
-  "fixing" the missing `super` call.
-- **`toString()` implementations** — only four exist (`ServerDefinition`, `ScopedFilter`,
-  `AssociationHolder`, `LdapObjectClasses`); none touches a credential. No configuration
-  class defines one.
-- **`System.out` / `System.err`** — two occurrences, both in `TestLdapUtil.java:70,74`,
-  printing DNs in a unit test.
-- **Git history** — 751 commits swept for literal credential assignments. The only hits are
-  upstream Evolveum's placeholder `bindPassword=secret` in a since-deleted
-  `src/test/resources/integration/test.properties`, and this fork's throwaway rig values in
-  the two `*.example` files (already reported). `docker/.env` and
-  `src/test/resources/test.properties` are both in `.gitignore` and were never committed.
-  No keystores, PEM files or private keys are or ever were tracked.
-- **`docker/docker-compose.yml`** takes every credential from `${...}` env vars with no
-  hardcoded fallback; `docker/rig` never touches a password. `.vscode/settings.json`,
-  `.issuetracker`, both `Messages.properties` and the READMEs contain no secrets.
-- **`searchSingleEntry` entry dump** (`AbstractLdapConnector.java:2144`) *is* gated on
-  `isInfo()` and so runs by default, but every reachable caller passes a narrow
-  `attributesToGet` (`{uidAttribute}` at :1119/:2062, `{associationAttributeName}` at
-  :1560). The one caller that passes `null` — and would therefore get `*` back — is the
-  poly-attribute pre-read at :1799, unreachable on eDirectory because
-  `toLdapPolyValues()` throws `UnsupportedOperationException` and
-  `EDirectorySchemaTranslator` does not override it.
-- **`ErrorHandler`** puts only the connector-supplied message and the server's diagnostic
-  message into ConnId exceptions; `ServerConnectionPool.bind()`'s failure messages carry
-  host, port and bind DN but never the credential.
-- **No `AuthenticateOp`** — the connector exposes no password-verification operation, so
-  there is no third path by which an end-user password enters it beyond `runWithPassword`.
+6. **minor | src/main/java/com/evolveum/polygon/connector/ldap/search/SearchStrategy.java:191-202 | OPEN (unchanged).** Guard-on-one-logger / emit-on-another: `logSearchRequest` and `logSearchResult` gate on the strategy class's `LOG.isOk()` but emit through `OperationLog`'s logger at INFO. With the logger at INFO the records never appear (OperationLog is info-enabled but the gate blocks); with it at OK, `logSearchResult(entry)` (`SearchStrategy.java:198-202`, called per entry from all three strategies) dumps full search results — every attribute of every account read — at INFO. Two loggers, two thresholds, neither matching the other. Same shape, worse direction, in `ConnectionLog.java:66-123`: every `error*` method gates `isError()` then emits `LOG.info()`, so at ERROR level (what an operator picks to watch for failures) bind/add/modify/delete/search errors leave no trace. Fix: gate and emit on the same logger at the same level.
 
-## Caution for whoever fixes the sibling format-string bugs
+## New findings
 
-`SyncStrategy.java:170` intends to log a whole `Entry` at ERROR but reuses `{1}`, so
-`MessageFormat` renders `baseDn` where the entry should go and nothing leaks today.
-Correcting the index — the obvious fix, and the same shape as the already-reported
-`ConnectionLog.searchError:151` off-by-one — turns it into a default-on, unguarded full
-entry dump. Drop the argument rather than renumbering it.
+1. **minor | src/test/java/com/evolveum/polygon/connector/ldap/TestMidPointIntegration.java:132 | midPoint administrator credentials sent as HTTP Basic (and the eDirectory bind password as `<clearValue>` in the resource XML, `:319`) over the plain `http://` URL the example ships (`test.properties.example:60`).** Concrete only when someone points the suite at a remote midPoint (the file explicitly invites that); against the rig it is loopback-only. Fix: document `https://` for non-local targets, or refuse plain http for non-loopback hosts. (Carried over from the prior review's Tests theme; unchanged by `c739479`, which only added XML escaping.)
+
+## Verified clean
+
+- `GuardedString.toString()` and `BindRequestImpl.toString()` — unchanged since the prior review verified them safe; dependency versions unchanged (pom.xml untouched since `fd4d1c4`). Not re-derived.
+- `GuardedStringValue` (`schema/GuardedStringValue.java:31-38`) — the pre-decryption entry logs at `AbstractLdapConnector.java:1054` are safe: the wrapped `Value` holds `GuardedString.toString()`, which reveals nothing.
+- `hashLdapPassword` (`AbstractSchemaTranslator.java:1973-2003`) — decrypts into a transient `String` for hashing only; never logged or thrown.
+- Create-path exception messages (`AbstractLdapConnector.java:1204-1206`, `EDirectoryLdapConnector.java:173-181`) — DN plus server diagnostic only, no attribute values.
+- `ServerDefinition.dump()` (`ServerDefinition.java:559-589`) and `ConnectionManager.dump()` — logged at `AbstractLdapConnector.java:129`; host/port/baseContext/bindDn only, password never printed.
+- `LdapUtil.formatConnectionInfo` (`LdapUtil.java:397`) — scheme/host/port only.
+- Both `Messages.properties` — static display/help text, no placeholders receive runtime values.
+- Test rig: `docker/.env` (real passwords) is gitignored; `docker/.env.example` and `test.properties.example` carry only rig-default passwords for a throwaway loopback tree; compose passes passwords via environment interpolation, `docker/rig` never echoes them; no credentials in any commit since `fd4d1c4`.
+- Test suites log no password or attribute values (`TestEDirectory`, `EDirTestSupport` log DNs and skip reasons only).

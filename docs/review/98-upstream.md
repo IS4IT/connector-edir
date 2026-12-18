@@ -1,118 +1,124 @@
-# 98 — Which findings belong upstream
+# 98 — Upstream classification
 
-Which of the review findings are defects in `Evolveum/connector-ldap` itself, and so are worth a PR
-there instead of a local patch.
+Which standing findings belong in PRs to `Evolveum/connector-ldap` rather than local patches. Fork
+classification method per CLAUDE.md (`refs/remotes/upstream/master`): 18 files byte-identical, 10
+differing — all 10 verified this round to differ by logging/renames/dead-code only, except
+`AbstractLdapConfiguration` (required flags, allowedValues trim — see the caveat at the end) and
+`LdapConstants` (map deleted upstream-consumed) — and 5 fork-only (`edirectory/`). Every finding below
+is in an identical or behaviourally-identical file, i.e. present upstream. Line numbers are this
+tree's; they apply to upstream modulo the fork's rename hunks.
 
-## Method
+Not upstream (fork-only or fork-maintained, do not PR): everything in `edirectory/`
+(member-REPLACE guard post-commit, `__ENABLE__` empty-REPLACE fail-open, nested `groupMember`
+equivalence, reciprocal-membership compensation, discoverConfiguration javadoc), the tooltip and help
+text drift in `edirectory/Messages.properties`, all tests/build/docker/docs findings, the `port`
+unbox NPE (upstream's port is primitive `int`), the `required=true`/anonymous-bind mismatch (the
+annotations are fork-added), and the `servers`-parse blank-value NPE (fork-flavoured default only).
 
-Not judged from memory. Every file under `src/main/java` was compared against
-`refs/remotes/upstream/master`, and for each file that differs, the specific defect site was checked
-in the upstream blob:
+## Suggested PRs
 
-- **11 files are byte-identical** to upstream — `ConnectionLog`, `ErrorHandler`,
-  `ConnectorBinaryAttributeDetector`, `ReconnectException`, `package-info`, and all of
-  `schema/` except `AbstractSchemaTranslator`, plus `DefaultSearchStrategy`,
-  `SimplePagedResultsSearchStrategy`, `VlvSearchStrategy`, `ModifyTimestampSyncStrategy`,
-  `SyncStrategy`. A patch applies unmodified.
-- **8 files differ**, but only because of this fork's logging, the `globalTimeout` rename and
-  constant re-references. Each defect site was checked individually and quoted below where the
-  answer was not obvious.
-- **5 files are fork-only** — all of `edirectory/`.
+**PR-A — searchSingleEntry must read the result code** (blocker)
+`AbstractLdapConnector.java:2165` non-SUCCESS done → "not there" → UnknownUid → reconciliation
+recreates; `:1122` read-after-create reports a committed create as not-found; `:2171` referral →
+ConfigurationException instead of a per-object error. Inspect `getSearchResultDone()` after
+`next()==false`; route non-SUCCESS through `processLdapResult`.
 
-Two greps did most of the work and both corrected an assumption I had made:
+**PR-B — cursor cleanup: close first, finally always**
+`LdapUtil.java:444` closeDoneCursor throws before close (masks two finally blocks, skips
+returnConnection, leaks cursor); no try/finally around cursors in `DefaultSearchStrategy:84-178`,
+`SimplePagedResultsSearchStrategy:107-216`, `VlvSearchStrategy:150-318` (releases at :181/:234/:338
+outside try); `SimplePagedResultsSearchStrategy:321` NPE on null cursor; `ModifyTimestampSyncStrategy:139-178`
+cursor closed on happy path only, handler RuntimeException escapes both close and return;
+`SearchStrategy:178-182` executeSearch returns null on referral, callers dereference;
+`SimplePagedResultsSearchStrategy:232` finishSearch unconditional (re-walks whole set); dead
+`SyncStrategy.fetchEntry*/searchSingleEntry` leak cursors (:150-190).
 
-```
-git grep -n "new ReconnectException" refs/remotes/upstream/master -- src/main/java   # → nothing
-git show refs/remotes/upstream/master:.../AbstractLdapConfiguration.java | grep allowUntrustedSsl
-                                                                          # → = false
-```
+**PR-C — connection lifecycle**
+`ServerConnectionPool.java:435` failed bind closes nothing (setConnection at :444 after bind) —
+socket+TLS+MINA thread per failed bind; `:625` runAs failure tears down the shared pooled connection
+while leaking its own; `ConnectionManager.java:133-150` root-DSE block drops the connection on both
+throw paths (real under runAs); `ServerConnectionPool:278` special connections hit
+`IllegalStateException("probably a connector bug")` on the reconnect path; `ConnectionManager:422`
+root DSE without supportedControl → NPE per search + re-fetch loop; `:418` copy-pasted "changelog"
+message; `ServerDefinition.parse` no trim/drops unknown keys (`:142-143`), 0-based line numbers
+(`ConnectionManager:91`), `downTimestamp` never cleared (`:442`), connect errors name the primary
+(`ServerConnectionPool:490/:500`), bind failures rewrapped and retried against every replica —
+intruder-lockout amplifier (`:442`).
 
-## Upstream — worth a PR
+**PR-D — TLS hostname verification** (two homes)
+Connector-side (this repo, then upstream): wrap the cacerts trust managers in
+`ServerConnectionPool.createTrustManager():448-462` with an X509ExtendedTrustManager that verifies the
+leaf against the configured host after delegation. Library-side (Apache Directory): one line in
+api-all's `addSslFilter()` — `sslFilter.setEndpointIdentificationAlgorithm("LDAPS")` (MINA 2.2.9
+supports it; SunJSSE accepts the LDAP type). Evidence and the four-combination matrix:
+`15-tls-hostname-verification.md`.
 
-Verified present in `upstream/master`. Ordered as in `99-summary.md`.
+**PR-E — secrets redaction**
+`AbstractLdapConnector.java:1065` create logs the decrypted entry at INFO (modify path guards it,
+:1678); base `processModifyResult:1705` embeds decrypted values in the persisted exception for all
+non-password-constraint failures; `AbstractSchemaTranslator.hashLdapPassword:1984-1996` cleartext
+copies never zeroed; `ServerConnectionPool:525-533` bind-password copies; `ServerDefinition:160` +
+`AbstractLdapConfiguration:227` per-server `bindPassword=` in a non-confidential `String[]` (needs an
+upstream design decision — ConnId property types constrain the fix); `ConnectionLog.java:68` (+13
+sites) gate isError → emit info (diagnostics vanish at ERROR); `:151` searchError shifted indexes;
+`OperationLog` no Throwable overload (7 sites); `LdapUtil:278/:294/:314` logOperationError inverted
+branches; `SyncStrategy:170` — **drop the `{3}` argument, do not renumber** (renumbering creates a
+default-on full-entry dump).
 
-| finding | upstream evidence |
-|---|---|
-| **blocker** `AbstractSchemaTranslator.java:869` — `isBinarySyntax` / `!isBinarySyntax` partition the space, making the detected-binary fallback unreachable; `byte[]` is written as `[B@…` | site verbatim upstream. The eDirectory *symptom* is fork-only, but upstream reaches the same code through `AdSchemaTranslator`'s own binary syntaxes |
-| **blocker** `AbstractLdapConnector.java:2165` — `searchSingleEntry` returns `null` for any non-SUCCESS `SearchResultDone` → `UnknownUidException` → shadow marked dead → account re-created | method body compared line by line: identical `cursor.next()` / `return null` / `instanceof ReconnectException` structure (upstream declares it `protected`, fork `private` — that is the only difference) |
-| **blocker** `LdapUtil.java:444` — `closeDoneCursor` throws before `cursor.close()`, leaking the cursor and masking the real exception | site verbatim; upstream's `searchSingleEntry` `finally` calls `closeDoneCursor` then `returnConnection` in the same order, so the masking and the skipped release reproduce exactly |
-| **blocker** `AbstractLdapConnector.java:1065` — the whole add `Entry` is logged at INFO after `processEntryBeforeCreate` decrypted the password | upstream: `processEntryBeforeCreate(entry)` at `:1007`, `OperationLog.logOperationReq(..., "Add REQ Entry:\n{0}", entry)` at `:1015`. Same eight-line gap |
-| **blocker** `ServerConnectionPool.java:435` — bind failure calls `closeServerConnection` before `setConnection`, leaking socket + TLS session + MINA thread | site verbatim; fork differs only in re-enabled `LOG.ok` lines |
-| **blocker** `DefaultSearchStrategy.java:145` — `referral` falls through with no `break`; the search is re-sent 10× and every entry re-delivered | file byte-identical |
-| **major** `SimplePagedResultsSearchStrategy.java:218`, `VlvSearchStrategy.java:329` — silent truncation reported as `completeResultSet=true` | files byte-identical |
-| **major** `SimplePagedResultsSearchStrategy.java:232`, `:321` — spurious unpaged second scan; `closeDoneCursor` in `finally` turns a completed import into a reported failure | file byte-identical |
-| **major** `AbstractLdapConnector.java:1705`, `:1911` — post-decryption values in the exception message midPoint persists; `isSensitiveAttribute` masks one attribute name | both sites verbatim upstream |
-| **major** `ConnectionLog.java:68`, `:151` — `error*` gates on `isError()` but emits via `LOG.info()`; `searchError` `MessageFormat` indexes shifted | file byte-identical |
-| **major** `ErrorHandler.java:147`, `:154` — `OTHER` → `ConfigurationException`; `SIZE_LIMIT`/`TIME_LIMIT` → `PermissionDeniedException` | file byte-identical |
-| **major** `LdapUtil.java:350`, `:278` — `isObjectClass` NPEs on a missing `objectClass`; inverted null branches in all three `logOperationError` overloads | sites verbatim |
-| **major** `ModifyTimestampSyncStrategy.java:171`, `:216` — `EntryCursor` leaked on every error path; token from the client clock compared against server timestamps | file byte-identical |
-| **major** `SyncStrategy.java:165`, `:170` — cursor leak; and the `{1}` reuse that must be **deleted, not renumbered** | file byte-identical |
-| **major** `SearchStrategy.java:199`, `:208`, `:272` — guard/emit logger mismatch; `searchSuccess` logged for `REFERRAL`; no `try/finally` around `search()` | sites verbatim |
-| **major** `ServerConnectionPool.java:449`/`:455`, `:530`, `:625`, `:442`, `:199` — TLS hostname verification never enabled; bind password into an unclearable `String`; runAs failure closes the shared pooled connection; failover on bad credentials risks account lockout | sites verbatim |
-| **major** `ServerDefinition.java:142`, `:160` — server line keys not trimmed, unknown keys dropped silently; per-server `bindPassword` in a non-confidential `String[]` | sites verbatim |
-| **major** `ConnectionManager.java:133`, `:401`, `:424` — connection dropped when the root DSE fetch fails; capability caches never invalidated; `supportedControls` left null → NPE | sites verbatim |
-| **major** `AbstractSchemaTranslator.java:1627`, `:1944`, `:1989`, `:2209` — O(N²) reference objects; `addAll` inside the loop over the same list; `hashLdapPassword` leaves cleartext in an unclearable `String`; `determineAttributesToGet` null-guard after the dereference | sites verbatim |
-| **major** `ReferenceAttributeTranslator.java:148`, `LdapFilterTranslator.java:250`, `:441` — unnamed attribute aborts the search; shadowed `translate(EqualsFilter)` builds a prefix filter; null `AttributeType` reaches `LeafNode` | files byte-identical |
-| **major** `AbstractLdapConnector.java:1183`, `:1210`, `:1924` — `catch (Throwable)` swallowing and replaying whole operations | all three sites present upstream |
-| **major** `ReconnectException` never constructed | **corrects my earlier assumption.** I expected upstream's AD error handler to raise it; `git grep "new ReconnectException"` over upstream `src/main/java` returns nothing. Reconnect-and-retry is dead upstream too |
+**PR-F — ErrorHandler result-code mapping**
+`ErrorHandler.java:152-156` SIZE/TIME_LIMIT → PermissionDeniedException; `:147-149`
+OTHER/LOOP_DETECT → ConfigurationException. Routine eDirectory conditions become
+access/credentials/configuration incidents.
 
-## Fork-only — do not send upstream
+**PR-G — paging correctness**
+Empty page with live cookie ends complete (`SimplePagedResultsSearchStrategy:218`, `VlvSearchStrategy:329`)
+— and the new referral-page variant lands in the same silent truncation (SPR `:180`, VLV `:267`):
+`setCompleteResultSet(false)` on both; `SearchStrategy:149-151` no floor on pagingBlockSize (0 = "no
+limit" per RFC 2696); `:326-332` getRemainingPagedResults ignores the offset; VLV contentCount `-1`
+sentinel (`VlvSearchStrategy:250-254`); cookie/contextId replayed across a mid-search reconnect
+(SPR `:114-122`, VLV `:157-165` — reset like the BUSY branch does); delete the shadowed
+`SimplePagedResultsSearchStrategy:61` field before someone assigns it.
 
-| finding | why it is ours |
-|---|---|
-| **blocker** `allowUntrustedSsl = true` (`AbstractLdapConfiguration.java:99`) | upstream is `false`. Introduced here in `2869853`. The *hostname verification* half of the same finding (`ServerConnectionPool:455`) **is** upstream and is listed above |
-| **blocker** `EDirTestSupport.java:261` purge deletes pre-existing `cn=test-*` | test rig added by this fork |
-| **blocker** `README.md:31` `connectorRef` OID not repaired | migration procedure written here for the `connector-edir` rename |
-| **major** `synchronizationStrategy.allowedValues` offers deleted strategies | upstream still implements all four; only this fork deleted three |
-| **major** `ModifyTimestampSyncStrategy` can never emit `DELETE` | the code is identical upstream, but upstream has changelog/DirSync/accesslog strategies that can. The *code* is not an upstream defect; the *consequence* is ours alone |
-| **major** `DiscoverConfigurationOp` dropped, methods left behind `//@Override` | removed here in `2869853` |
-| **major** `port` `int`→`Integer` and the `validate()` unboxing NPE | fork-introduced |
-| **major** `timeout` → `globalTimeout` and the README migration gaps | fork-introduced rename |
-| all of `edirectory/*` — `isGroupObjectClass`, `__LOCK_OUT__`, `__ENABLE__` fail-open, filter/read disagreement, Novell syntax `isBinarySyntax` gap, reciprocal membership, `discoverConfiguration()` | package does not exist upstream (see the exception below) |
-| all test findings, `docker/*`, `README.md`, `.github/copilot-instructions.md`, `Messages.properties` display key, `dependencytrack` profile | added or authored here |
+**PR-H — schema translator type safety**
+Derive `isBinarySyntax` from `SYNTAX_MAP` (AUDIO `:2482` missing from the switch `:1132-1148` — the
+residue of the fixed eDirectory blocker); align `toLdapIdentifierValue:941` (syntax list) with
+`toConnIdIdentifierValue:1283` (list + HR flag) or Uid round-trips mangle; null `AttributeType` NPEs
+in every filter node (`LdapFilterTranslator:154-441`); `ReferenceAttributeTranslator:30/:133/:148`
+null name/target aborts whole searches; multi-pair collision `AbstractSchemaTranslator:322` +
+dead duplicate check `:1676-1693`; O(N²) `saturateConnIdReferences:1611-1632`; `processObjectClasses:1944`
+addAll per pass; misc NPEs (`:1167`, `:962`, `:2209/:2300`), first-exception rethrow `:881-887`,
+`shouldValueBeIncluded` config write-back + null-baseContext NPE `:1791-1802`, `isBinaryAttribute`
+STRING branch `:1190`, dead OctetString keying `:662/:2583`, EqualsFilter overload trap
+(`LdapFilterTranslator:250-266`).
 
-## Two that need splitting
+**PR-I — configuration hygiene**
+Numeric validation (`AbstractLdapConfiguration:199` maximumNumberOfAttempts=0 defeats UID resolution;
+pagingBlockSize; negative timeouts in `recompute():1300-1313`); missing message keys
+(`host.blank`/`port.illegalValue`/`baseContext.invalidDn`); `CONF_PROP_NAME_AUX_OBJECT_CLASSES:585`
+wrong constant + duplicate `order=63` (`:1209`); enum allowedValues for usePermissiveModify/useTreeDelete
+(`:928-946`); null baseContext silently accepted (`:1252`); GSSAPI advertised but never implemented
+(`:113`); dead properties still rendered (`changeLogBlockSize:1001`, `changeNumberAttribute:1011`,
+`groupObjectClasses:541`, `checkAliveTimeout:744`); `getMemberOfAllowedValues:1160` live-array
+write-back.
 
-**`isGroupObjectClass` — fork symptom, upstream defect.** Our finding is in
-`EDirectorySchemaTranslator:133`, which does not exist upstream. But upstream's
-`AdSchemaTranslator` has the identical asymmetry, and I checked it:
+**PR-J — core error-path hardening**
+`catch (Throwable)` hint-DN replay trio (`AbstractLdapConnector:1235/:1262/:1975` — swallows
+everything, replay double-applies association writes) — catch stale-DN only; `connectionLog.success`
+before result check (`:1080`, `:1687`) and deleteAttempt's missing log entry; create() try/finally
+(`:1063-1145`); `initializeSchemaManager:339` never returns its connection; `syncStrategy` cache not
+reset by `cleanupBeforeTest`/`schema()`/`dispose()` (`:1934`); objectClassViolation recovery matches
+OpenLDAP message text (`:1434`); case-map/options/reference-skipped minors (`:1400`, `:868`, `:1165`).
 
-```java
-342: public boolean isUserObjectClass(ObjectClass ldapObjectClass) {   // walks superiors
-352: public boolean isGroupObjectClass(String ldapObjectClass) {       // exact equals
-353:     return getConfiguration().getGroupObjectClass().equals(ldapObjectClass);
-```
+**Design note (discussion, not a quick PR):** `ModifyTimestampSyncStrategy` hardwires
+`CREATE_OR_UPDATE` (upstream has other strategies; this fork does not), derives its token from the
+connector host's clock (`:216`), sends the scan-start token with every delta (`:160` — verify midPoint's
+per-delta token persistence before raising), and ignores the handler's `false` (`:167`).
 
-Upstream `2991d36` fixed only the user side; I reproduced that asymmetry faithfully when porting it
-in `0d9d63f`. **A PR giving `isGroupObjectClass` the same `ObjectClass`-typed superior walk fixes AD
-upstream and eDirectory here**, and is the cleanest single upstream contribution in this list —
-small, self-contained, and it closes a gap upstream already agreed with in principle.
+## Caveat for cherry-picks
 
-**Binary write corruption — one root cause, two symptoms.** The unreachable fallback at
-`AbstractSchemaTranslator:869` is upstream and should be fixed there. The eDirectory half — Octet
-List and Replica Pointer declared `byte[]` by `toConnIdType` but missing from `isBinarySyntax` — is
-ours. Fixing only one leaves the other broken, so land the upstream patch first, then the local
-override.
-
-## Suggested PR grouping
-
-Small, single-theme PRs land better than one large one, and these are largely independent:
-
-1. **`isGroupObjectClass` superior walk** — the easy win described above.
-2. **Cursor lifecycle** — `LdapUtil.closeDoneCursor` closing before it complains, plus `try/finally`
-   around the cursor and the connection in all three search strategies and
-   `ModifyTimestampSyncStrategy`. One coherent story about leaks and masked exceptions.
-3. **Failures reported as success** — `searchSingleEntry`'s `null`, the two silent truncations, and
-   `searchSuccess` logged for non-SUCCESS results. This is the highest-value group for midPoint
-   users, because the failure mode is reconciliation deleting or duplicating accounts.
-4. **Credentials in logs and exception messages** — the create-path entry dump, the modify exception
-   message, and `isSensitiveAttribute`'s single-name mask. Security-flavoured, likely to get
-   attention.
-5. **Logging plumbing** — `ConnectionLog` `error*` emitting at INFO, the `searchError` format
-   indexes, `logOperationError`'s inverted branches. Note in the PR that `SyncStrategy:170`'s `{1}`
-   must be **deleted rather than renumbered**, or the fix introduces a full entry dump.
-6. **`referral` fall-through** in `DefaultSearchStrategy`.
-7. **TLS hostname verification** — hold until the api-all claim in `99-summary.md` is confirmed.
-
-Worth saying in any PR description that these came from a review of a fork and were verified against
-`upstream/master`, so a maintainer does not have to work out whether the line numbers apply.
+`AbstractLdapConfiguration` diverges from upstream by more than logging: `required=true` on six
+properties and the narrowed `synchronizationStrategy.allowedValues` (c00de6e), plus the `port`
+`Integer` change and `globalTimeout` rename. A cherry-pick of any PR-I hunk that resolves conflicts by
+preferring upstream's side would restore the three deleted strategies to midPoint's dropdown. Same for
+`LdapConstants` (COMMON_ASSOCIATION_PAIRS deleted). CLAUDE.md's "differ only by logging and renames"
+understates these two files — flagged as a documentation minor in `14-design-drift.md`.
