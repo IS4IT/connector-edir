@@ -20,6 +20,7 @@ import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.security.SecureRandom;
 import java.text.ParseException;
 import java.time.ZonedDateTime;
 import java.util.*;
@@ -1999,10 +2000,10 @@ public abstract class AbstractSchemaTranslator<C extends AbstractLdapConfigurati
         } else {
             throw new InvalidAttributeValueException("Unsupported type of password attribute: "+icfAttributeValue.getClass());
         }
-        return hashBytes(bytes, configuration.getPasswordHashAlgorithm(), 0);
+        return hashBytes(bytes, configuration.getPasswordHashAlgorithm());
     }
 
-    private String hashBytes(byte[] clear, String alg, long seed) {
+    private String hashBytes(byte[] clear, String alg) {
         MessageDigest md = null;
 
         try {
@@ -2029,8 +2030,8 @@ public abstract class AbstractSchemaTranslator<C extends AbstractLdapConfigurati
         if (alg.equalsIgnoreCase("SSHA") || alg.equalsIgnoreCase("SMD5")
                 || alg.equalsIgnoreCase("SSHA-256") || alg.equalsIgnoreCase("SSHA-384")
                 || alg.equalsIgnoreCase("SSHA-512")) {
-            Random rnd = new Random();
-            rnd.setSeed(System.currentTimeMillis() + seed);
+            // SecureRandom, not a clock-seeded Random: that gave every hash of one millisecond the same salt.
+            SecureRandom rnd = new SecureRandom();
             salt = new byte[8];
             rnd.nextBytes(salt);
         }
