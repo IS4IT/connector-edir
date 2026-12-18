@@ -144,16 +144,30 @@ public class ErrorHandler {
                 re =  new ConnectorSecurityException(connectorMessage + ": " + LdapUtil.formatLdapMessage(ldapResult));
                 break;
 
-            case OTHER :
             case LOOP_DETECT :
                 re =  new ConfigurationException(connectorMessage + ": " + LdapUtil.formatLdapMessage(ldapResult));
                 break;
 
+            case OTHER :
+                // Not ConfigurationException: eDirectory reports a broad range of per-object NDS errors as
+                // "other", and midPoint takes ConfigurationException as the whole resource being misconfigured.
+                re =  new ConnectorException(connectorMessage + ": " + LdapUtil.formatLdapMessage(ldapResult));
+                break;
+
             case INSUFFICIENT_ACCESS_RIGHTS :
             case UNWILLING_TO_PERFORM :
-            case SIZE_LIMIT_EXCEEDED :
-            case TIME_LIMIT_EXCEEDED :
                 re =  new PermissionDeniedException(connectorMessage + ": " + LdapUtil.formatLdapMessage(ldapResult));
+                break;
+
+            case TIME_LIMIT_EXCEEDED :
+                // A server-side limit, not an access problem. midPoint treats this as a communication
+                // error and may retry, which can succeed on a less busy server.
+                re =  new OperationTimeoutException(connectorMessage + ": " + LdapUtil.formatLdapMessage(ldapResult));
+                break;
+
+            case SIZE_LIMIT_EXCEEDED :
+                // A server-side limit, not an access problem. Retrying would hit the same limit.
+                re =  new ConnectorException(connectorMessage + ": " + LdapUtil.formatLdapMessage(ldapResult));
                 break;
 
             case NO_SUCH_OBJECT :
