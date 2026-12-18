@@ -313,9 +313,12 @@ public class VlvSearchStrategy<C extends AbstractLdapConfiguration> extends Sear
 
             } catch (CursorException e) {
                 LOG.error("Mysterions CursorException in VLV search: {0}", e.getMessage(), e);
-                returnConnection();
+                abandonSearch(searchCursor);
                 // TODO: better error handling
                 throw new ConnectorIOException(e.getMessage(), e);
+            } catch (RuntimeException | LdapException e) {
+                abandonSearch(searchCursor);
+                throw e;
             }
 
             if (lastListSize > 0 && index > lastListSize) {

@@ -58,7 +58,7 @@ public class TestSearchCompleteness {
     private static final Dn BASE = dn("ou=users,o=data");
 
     private EDirectoryLdapConfiguration configuration;
-    private ConnectionManager<EDirectoryLdapConfiguration> connectionManager;
+    private CountingConnectionManager connectionManager;
 
     @BeforeMethod
     public void setUp() {
@@ -67,7 +67,7 @@ public class TestSearchCompleteness {
         configuration.setPort(636);
         configuration.setBaseContext("o=data");
         configuration.recompute();
-        connectionManager = new ConnectionManager<>(configuration, new ErrorHandler(), new ConnectionLog());
+        connectionManager = new CountingConnectionManager(configuration);
     }
 
     // --- Simple paged results
@@ -174,6 +174,57 @@ public class TestSearchCompleteness {
         Assert.assertTrue(e.getMessage().contains("ldap://other.example"), e.getMessage());
     }
 
+    // --- A handler that throws
+
+    /**
+     * When the handler throws, its exception has to come through unchanged, and the search must not
+     * be left running: without the ABANDON the server keeps sending the rest of the result, and the
+     * connection stays out of the pool (a runAs connection is never closed).
+     */
+    @Test
+    public void testPagedSearchIsAbandonedWhenHandlerThrows() throws Exception {
+        ScriptedConnection connection = new ScriptedConnection(
+                page(entry("cn=a"), entry("cn=b"), pagedDone("c1")),
+                page(entry("cn=c"), pagedDone(null)));
+        RecordingPaged search = paged(connection);
+        search.failAt = "cn=b";
+
+        assertAbandonedAfterHandlerFailure(connection, () -> search.search(BASE, all(), SearchScope.SUBTREE, null));
+    }
+
+    @Test
+    public void testDefaultSearchIsAbandonedWhenHandlerThrows() throws Exception {
+        ScriptedConnection connection = new ScriptedConnection(
+                page(entry("cn=a"), entry("cn=b"), entry("cn=c"), done(ResultCodeEnum.SUCCESS)));
+        RecordingDefault search = new RecordingDefault(connectionManager, configuration, null);
+        search.setExplicitConnection(connection);
+        search.failAt = "cn=b";
+
+        assertAbandonedAfterHandlerFailure(connection, () -> search.search(BASE, all(), SearchScope.SUBTREE, null));
+    }
+
+    @Test
+    public void testVlvSearchIsAbandonedWhenHandlerThrows() throws Exception {
+        ScriptedConnection connection = new ScriptedConnection(
+                page(entry("cn=a"), entry("cn=b"), vlvDone(3)),
+                page(entry("cn=c"), vlvDone(3)));
+        RecordingVlv search = vlv(connection);
+        search.failAt = "cn=b";
+
+        assertAbandonedAfterHandlerFailure(connection, () -> search.search(BASE, all(), SearchScope.SUBTREE, null));
+    }
+
+    private void assertAbandonedAfterHandlerFailure(ScriptedConnection connection, Assert.ThrowingRunnable search) {
+        // The server is still sending the result when the handler throws.
+        connection.requestsCompleted = false;
+
+        IllegalStateException e = Assert.expectThrows(IllegalStateException.class, search);
+
+        Assert.assertEquals(e.getMessage(), HANDLER_FAILURE, "The handler's exception did not come through");
+        Assert.assertEquals(connection.abandoned, 1, "Searches abandoned after the handler threw");
+        Assert.assertEquals(connectionManager.returned, 1, "Times the connection was returned");
+    }
+
     // --- No paging
 
     /**
@@ -238,6 +289,28 @@ public class TestSearchCompleteness {
     }
 
     // --- helpers
+
+    private static final String HANDLER_FAILURE = "handler failed";
+
+    private static void failIfAsked(String rdn, String failAt) {
+        if (rdn.equals(failAt)) {
+            throw new IllegalStateException(HANDLER_FAILURE);
+        }
+    }
+
+    /** Counts the connections handed back; the scripted connection belongs to no pool. */
+    private static final class CountingConnectionManager extends ConnectionManager<EDirectoryLdapConfiguration> {
+        int returned;
+
+        CountingConnectionManager(EDirectoryLdapConfiguration configuration) {
+            super(configuration, new ErrorHandler(), new ConnectionLog());
+        }
+
+        @Override
+        public void returnConnection(org.apache.directory.ldap.client.api.LdapNetworkConnection connection) {
+            returned++;
+        }
+    }
 
     private RecordingPaged paged(ScriptedConnection connection) {
         configuration.setPagingBlockSize(2);
@@ -315,6 +388,8 @@ public class TestSearchCompleteness {
         final List<String> handled = new ArrayList<>();
         /** The handler returns false at this entry, as midPoint's does when it has enough. */
         String stopAt;
+        /** The handler throws at this entry, as midPoint's or the entry conversion may. */
+        String failAt;
 
         RecordingPaged(ConnectionManager<EDirectoryLdapConfiguration> manager, EDirectoryLdapConfiguration configuration,
                 OperationOptions options) {
@@ -324,6 +399,7 @@ public class TestSearchCompleteness {
         @Override
         protected boolean handleResult(Entry entry) {
             String rdn = entry.getDn().getRdn().getName();
+            failIfAsked(rdn, failAt);
             handled.add(rdn);
             return !rdn.equals(stopAt);
         }
@@ -337,9 +413,14 @@ public class TestSearchCompleteness {
             super(manager, configuration, null, ObjectClass.ACCOUNT, null, null, new ErrorHandler(), new ConnectionLog(), options);
         }
 
+        /** The handler throws at this entry, as midPoint's or the entry conversion may. */
+        String failAt;
+
         @Override
         protected boolean handleResult(Entry entry) {
-            handled.add(entry.getDn().getRdn().getName());
+            String rdn = entry.getDn().getRdn().getName();
+            failIfAsked(rdn, failAt);
+            handled.add(rdn);
             return true;
         }
     }
@@ -352,9 +433,14 @@ public class TestSearchCompleteness {
             super(manager, configuration, null, ObjectClass.ACCOUNT, null, null, new ErrorHandler(), new ConnectionLog(), options);
         }
 
+        /** The handler throws at this entry, as midPoint's or the entry conversion may. */
+        String failAt;
+
         @Override
         protected boolean handleResult(Entry entry) {
-            handled.add(entry.getDn().getRdn().getName());
+            String rdn = entry.getDn().getRdn().getName();
+            failIfAsked(rdn, failAt);
+            handled.add(rdn);
             return true;
         }
 
@@ -405,13 +491,19 @@ public class TestSearchCompleteness {
             return new SearchCursorImpl(future, 5, TimeUnit.SECONDS);
         }
 
+        /** False makes the client treat each search as still running, so closing early abandons it. */
+        boolean requestsCompleted = true;
+
         @Override
         public boolean isRequestCompleted(int messageId) {
-            return true;
+            return requestsCompleted;
         }
+
+        int abandoned;
 
         @Override
         public void abandon(int messageId) {
+            abandoned++;
         }
 
         @Override

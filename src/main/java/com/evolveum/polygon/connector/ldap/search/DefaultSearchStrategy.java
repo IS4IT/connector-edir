@@ -172,9 +172,12 @@ public class DefaultSearchStrategy<C extends AbstractLdapConfiguration> extends 
                 }
 
             } catch (CursorException e) {
-                returnConnection();
+                abandonSearch(searchCursor);
                 // TODO: better error handling ?
                 throw new ConnectorIOException(e.getMessage(), e);
+            } catch (RuntimeException | LdapException e) {
+                abandonSearch(searchCursor);
+                throw e;
             }
         }
 

@@ -212,10 +212,13 @@ public class SimplePagedResultsSearchStrategy<C extends AbstractLdapConfiguratio
                 }
 
             } catch (CursorException e) {
-                returnConnection();
+                abandonSearch(searchCursor);
                 // TODO: better error handling
                 LOG.error("Error:", e);
                 throw new ConnectorIOException(e.getMessage(), e);
+            } catch (RuntimeException | LdapException e) {
+                abandonSearch(searchCursor);
+                throw e;
             }
 
             if (responseResultCount == 0) {

@@ -62,6 +62,7 @@ public abstract class SearchStrategy<C extends AbstractLdapConfiguration> {
     private int numberOfEntriesFound = 0;
     private int retryAttempts = 0;
     protected LdapNetworkConnection connection;
+    private boolean connectionReturned = false;
     private final ConnectionLog connectionLog;
 
     protected SearchStrategy(ConnectionManager<C> connectionManager, AbstractLdapConfiguration configuration,
@@ -273,6 +274,7 @@ public abstract class SearchStrategy<C extends AbstractLdapConfiguration> {
         } else {
             connection = explicitConnection;
         }
+        connectionReturned = false;
     }
 
     protected void connectionReconnect(Dn base, Exception reconnectReason) {
@@ -313,8 +315,26 @@ public abstract class SearchStrategy<C extends AbstractLdapConfiguration> {
         }
     }
 
+    /**
+     * Returns the connection once; later calls do nothing. Error paths return it before they throw,
+     * and {@link #abandonSearch} may run after them.
+     */
     protected void returnConnection() {
+        if (connectionReturned) {
+            return;
+        }
+        connectionReturned = true;
         connectionManager.returnConnection(connection);
+    }
+
+    /**
+     * Ends a search that failed while its result was being read: converting an entry or the
+     * results handler threw. Without the ABANDON the server keeps sending the rest of the result,
+     * which the client buffers until it ends.
+     */
+    protected void abandonSearch(SearchCursor searchCursor) {
+        LdapUtil.closeAbandonCursor(searchCursor);
+        returnConnection();
     }
 
     protected ExprNode preProcessSearchFilter(ExprNode filterNode) {
