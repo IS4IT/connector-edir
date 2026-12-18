@@ -195,9 +195,11 @@ been fixed since. Line numbers drift; re-check a finding against the code before
 
 What the review established that is easy to get wrong:
 
-- **TLS hostname verification is never performed**, in any configuration — confirmed from the
-  api-all 2.1.7, mina-core and JDK sources. `allowUntrustedSsl=false` validates the chain but
-  accepts any subject. Restoring that default did not close it.
+- **TLS hostname verification was never performed** on api-all 2.1.7 — confirmed from the
+  library and JDK sources. Upstream fixed it in `052c453` (api-all 2.1.9, MINA 2.2.10, JSSE
+  endpoint identification), which this branch carries; `TestTlsServerIdentity` covers it.
+  2.1.9 also removed `NoVerificationTrustManager`: the `allowUntrustedSsl` opt-out now clears
+  the endpoint identification algorithm and installs a trust-all `X509TrustManager`.
 - The README `connectorRef` OID step is needed: midPoint resolves `connectorRef` by stored OID
   only and never consults the filter (from midPoint 4.10.3 source, not a live test).
 - The fixes after `fd4d1c4` landed almost entirely in `edirectory/` and the tests. The failure-path

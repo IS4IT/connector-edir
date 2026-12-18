@@ -13,6 +13,28 @@ To use this connector to a MidPoint instance
 
 There is a Docker test rig with eDirectory and MidPoint under `docker/`; see `docker/README.md`.
 
+## Upgrading: LDAPS and StartTLS certificates are now checked
+
+Earlier builds of this fork accepted any server certificate unless told otherwise, and even
+with `allowUntrustedSsl=false` never checked which host a certificate was issued for. Both
+gaps are closed, so **an existing resource may stop connecting after the upgrade.** For
+`connectionSecurity` `ssl` or `starttls`, the server certificate must now:
+
+* chain to a CA the JVM running the connector trusts. For an eDirectory tree that is usually
+  the tree's own CA, which has to be imported into that truststore.
+* name the address the connector connects to. The value of `host` (or of the per-server
+  `host=` in `servers`) must appear as a Subject Alternative Name: a DNS name as a DNS SAN,
+  an IP address as an IP SAN. A DNS SAN does not cover the matching IP address, or the
+  other way round.
+
+Before upgrading, check each resource. Where the certificate does not match, configure a
+DNS name the certificate does contain, or have the certificate reissued with a SAN for the
+configured address. The LDAP server presents the certificate selected in its LDAP Server
+object, which is often one of the tree's default `SSL CertificateDNS` and `SSL CertificateIP`.
+
+`allowUntrustedSsl=true` switches off both checks. It is meant for test setups such as the
+rig under `docker/`, and leaves the bind password open to whoever answers on the port.
+
 ## Upgrading from the connector-ldap artifact id
 
 This connector used to build as `connector-ldap`, which gave it the same ConnID bundle name
