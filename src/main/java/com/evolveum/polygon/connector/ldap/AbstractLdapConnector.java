@@ -2161,8 +2161,21 @@ public abstract class AbstractLdapConnector<C extends AbstractLdapConfiguration>
                         break;
                     }
                 } else {
-                    // Entry is not there.
-                    return null;
+                    // cursor.next() returns false on any SearchResultDone, whatever its result code.
+                    // Only a successful search, or one whose base does not exist, means the entry is
+                    // not there. Reading insufficientAccessRights, busy or a time limit as "not found"
+                    // makes the caller throw UnknownUidException, which midPoint takes as the account
+                    // being gone: it marks the shadow dead and reconciliation re-creates the account.
+                    SearchResultDone searchResultDone = cursor.getSearchResultDone();
+                    if (searchResultDone == null) {
+                        throw new ConnectorIOException("Error reading " + descMessage + ": the search ended without a result");
+                    }
+                    ResultCodeEnum resultCode = searchResultDone.getLdapResult().getResultCode();
+                    if (resultCode == ResultCodeEnum.SUCCESS || resultCode == ResultCodeEnum.NO_SUCH_OBJECT) {
+                        // Entry is not there.
+                        return null;
+                    }
+                    throw processLdapResult("Error reading " + descMessage, searchResultDone.getLdapResult());
                 }
             } catch (CursorLdapReferralException e) {
                 connectionLog.searchReferral(connection, searchReq, e.getReferralInfo());
