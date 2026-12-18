@@ -19,6 +19,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -26,13 +27,14 @@ import java.util.Properties;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import javax.net.ssl.X509TrustManager;
+
 import org.apache.directory.api.ldap.model.entry.DefaultModification;
 import org.apache.directory.api.ldap.model.entry.ModificationOperation;
 import org.apache.directory.api.ldap.model.exception.LdapException;
 import org.apache.directory.api.ldap.model.name.Dn;
 import org.apache.directory.ldap.client.api.LdapConnectionConfig;
 import org.apache.directory.ldap.client.api.LdapNetworkConnection;
-import org.apache.directory.ldap.client.api.NoVerificationTrustManager;
 
 import com.evolveum.polygon.connector.ldap.edirectory.EDirectoryConstants;
 
@@ -310,7 +312,22 @@ final class EDirTestSupport {
         config.setLdapHost(property(PROPERTY_HOST));
         config.setLdapPort(Integer.parseInt(property(PROPERTY_PORT)));
         config.setUseSsl("ssl".equalsIgnoreCase(property(PROPERTY_CONNECTION_SECURITY)));
-        config.setTrustManagers(new NoVerificationTrustManager());
+        // The rig's certificate is self-signed and names the container, not localhost.
+        config.setSslEndpointIdentificationAlgorithm(null);
+        config.setTrustManagers(new X509TrustManager() {
+            @Override
+            public void checkClientTrusted(X509Certificate[] chain, String authType) {
+            }
+
+            @Override
+            public void checkServerTrusted(X509Certificate[] chain, String authType) {
+            }
+
+            @Override
+            public X509Certificate[] getAcceptedIssuers() {
+                return new X509Certificate[0];
+            }
+        });
         config.setName(property(PROPERTY_BIND_DN));
         config.setCredentials(property(PROPERTY_BIND_PASSWORD));
 
