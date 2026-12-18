@@ -19,6 +19,7 @@ package com.evolveum.polygon.connector.ldap;
 import static org.identityconnectors.common.StringUtil.isBlank;
 
 import org.apache.directory.api.ldap.model.constants.SchemaConstants;
+import org.apache.directory.api.ldap.model.name.Dn;
 import org.identityconnectors.framework.common.exceptions.ConfigurationException;
 import org.identityconnectors.framework.common.objects.ValueListOpenness;
 import org.identityconnectors.framework.spi.AbstractConfiguration;
@@ -1246,7 +1247,7 @@ public abstract class AbstractLdapConfiguration extends AbstractConfiguration {
     @Override
     public void validate() {
         validateNotBlank(host, "host.blank");
-        if (port < 0 || port > 65535) {
+        if (port == null || port < 0 || port > 65535) {
             throwConfigurationError("port.illegalValue");
         }
         // A page size of 0 asks the server for no paging at all (RFC 2696), and a negative one is
@@ -1272,10 +1273,9 @@ public abstract class AbstractLdapConfiguration extends AbstractConfiguration {
     }
 
     private void validateDn(String value, String errorKey) {
-        if (isBlank(value)) {
+        if (isBlank(value) || !Dn.isValid(value)) {
             throwConfigurationError(errorKey);
         }
-        // TODO
     }
 
     private void throwConfigurationError(String errorKey) {

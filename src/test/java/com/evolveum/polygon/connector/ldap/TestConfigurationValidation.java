@@ -67,6 +67,79 @@ public class TestConfigurationValidation {
         validate(configuration);
     }
 
+    @Test
+    public void testMissingHostIsRefused() {
+        EDirectoryLdapConfiguration configuration = validConfiguration();
+        configuration.setHost(" ");
+
+        assertRefusedWith(configuration, "host.blank");
+    }
+
+    @DataProvider
+    public Object[][] invalidPorts() {
+        return new Object[][] { { -1 }, { 65536 } };
+    }
+
+    @Test(dataProvider = "invalidPorts")
+    public void testPortOutOfRangeIsRefused(int port) {
+        EDirectoryLdapConfiguration configuration = validConfiguration();
+        configuration.setPort(port);
+
+        assertRefusedWith(configuration, "port.illegalValue");
+    }
+
+    /** The port is an Integer here, so it can be missing; that is a configuration error, not an NPE. */
+    @Test
+    public void testMissingPortIsRefused() {
+        EDirectoryLdapConfiguration configuration = validConfiguration();
+        configuration.setPort(null);
+
+        try {
+            validate(configuration);
+            Assert.fail("A missing port was accepted");
+        } catch (ConfigurationException e) {
+            // ConnId refuses a missing required property itself, or validate() does.
+        }
+    }
+
+    @Test
+    public void testInvalidBaseContextIsRefused() {
+        EDirectoryLdapConfiguration configuration = validConfiguration();
+        configuration.setBaseContext("not a dn");
+
+        assertRefusedWith(configuration, "baseContext.invalidDn");
+    }
+
+    /** Every key validate() can raise has a text in both catalogs, or midPoint shows the bare key. */
+    @DataProvider
+    public Object[][] validationKeys() {
+        return new Object[][] {
+                { "host.blank" }, { "port.illegalValue" }, { "baseContext.invalidDn" }, { PAGING_BLOCK_SIZE_KEY } };
+    }
+
+    @Test(dataProvider = "validationKeys")
+    public void testValidationMessageHasText(String key) throws Exception {
+        for (Class<?> catalogOwner : new Class<?>[] { EDirectoryLdapConnector.class, AbstractLdapConnector.class }) {
+            Properties messages = new Properties();
+            try (InputStream in = catalogOwner.getResourceAsStream("Messages.properties")) {
+                Assert.assertNotNull(in, "No message catalog next to " + catalogOwner.getSimpleName());
+                messages.load(in);
+            }
+            Assert.assertFalse(messages.getProperty(key, "").isBlank(),
+                    "No text for " + key + " in the catalog next to " + catalogOwner.getSimpleName());
+        }
+    }
+
+    private static void assertRefusedWith(EDirectoryLdapConfiguration configuration, String key) {
+        try {
+            validate(configuration);
+            Assert.fail("Configuration accepted, expected " + key);
+        } catch (ConfigurationException e) {
+            // ConnId's TestHelpers renders messages as their key; the deployed connector shows the text.
+            Assert.assertTrue(e.getMessage().startsWith(key), "Unexpected message: " + e.getMessage());
+        }
+    }
+
     private static EDirectoryLdapConfiguration validConfiguration() {
         EDirectoryLdapConfiguration configuration = new EDirectoryLdapConfiguration();
         configuration.setHost("edir.example.com");
