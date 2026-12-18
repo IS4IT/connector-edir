@@ -21,6 +21,7 @@ Evolveum's connector-ldap they were taken from (up to 3.9.3-SNAPSHOT); midPoint 
   `equivalentToMe` with `manageEquivalenceAttributes`) on each member.
 - Display names and help texts for the configuration properties; `port` is offered in the resource wizard.
 - Release builds with an SBOM and build provenance attestations.
+- Supported on midPoint 4.8.9 and later (ConnId framework 1.6.0.0), on Java 17 and 21.
 
 ### Changed
 

@@ -8,9 +8,9 @@
 # Usage: check-manifest.sh [expected-version]
 #
 # Reads the one connector jar in target/ (never the -sources jar, which is not a bundle) and fails when:
-# - ConnectorBundle-FrameworkVersion is not 1.6.x. midPoint 4.10 ships framework 1.6.0.0 and refuses a
-#   bundle that asks for 1.7 at startup; the connector then silently disappears. connector-parent from
-#   1.5.3.0 on brings 1.7 (see CLAUDE.md).
+# - ConnectorBundle-FrameworkVersion is not 1.6.x. midPoint 4.8.9 to 4.10 ship framework 1.6.0.0 and
+#   refuse a bundle that asks for 1.7 at startup; the connector then silently disappears. connector-parent
+#   from 1.5.3.0 on brings 1.7 (see CLAUDE.md).
 # - ConnectorBundle-Name is not com.evolveum.polygon.connector-edir. midPoint builds every resource's
 #   configuration namespace from it, so a rename breaks every deployed resource.
 # - an expected version is given and ConnectorBundle-Version differs from it (the release passes the tag).
@@ -39,7 +39,7 @@ echo "$jar: name=$name version=$version framework=$framework"
 
 failed=0
 if [[ "$framework" != 1.6.* ]]; then
-    echo "::error::ConnectorBundle-FrameworkVersion is '$framework', not 1.6.x; midPoint 4.10 would refuse the bundle."
+    echo "::error::ConnectorBundle-FrameworkVersion is '$framework', not 1.6.x; midPoint 4.8 and 4.10 would refuse the bundle."
     failed=1
 fi
 if [[ "$name" != "com.evolveum.polygon.connector-edir" ]]; then

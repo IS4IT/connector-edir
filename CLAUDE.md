@@ -79,6 +79,12 @@ that touches code this fork kept is in, except changes that need a newer ConnId 
   at startup ("requests an unrecognized framework version 1.7.0.0-M0 but available is 1.6.0.0")
   and the connector disappears from midPoint. Check `ConnectorBundle-FrameworkVersion` in the
   jar's manifest against the target midPoint before any parent bump.
+- **Supported: midPoint 4.8.9 and later, Java 17 and 21.** midPoint ships ConnId 1.6.0.0 from
+  4.8.9 (4.8.0–4.8.8 have 1.5.x) through 4.10; midPoint master is on 1.7. A framework 1.7 bundle
+  would therefore drop 4.8 LTS as well as 4.10. Checked on the rig with `MP_VER=4.8.16`: all of
+  `TestMidPointIntegration` passes. A midPoint repository cannot be downgraded, so switching the
+  rig's midPoint version means removing the `mp_data`, `mp_home` and `mp_connectors` volumes
+  (eDirectory's stay).
 - So upstream `81c10f8` (object class descriptions) is left out: `ObjectClassInfoBuilder
   .setDescription` only exists from framework 1.7.
 

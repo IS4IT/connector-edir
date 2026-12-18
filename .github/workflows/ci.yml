@@ -30,7 +30,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 17 is the compile target and what midPoint 4.10 needs at least; 21 is what it usually runs on.
+        # 17 is the compile target; midPoint 4.8 and 4.10 run on 17 or 21, and their images ship 21.
         java: ['17', '21']
     steps:
       - name: Check out

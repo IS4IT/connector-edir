@@ -15,7 +15,7 @@ updates:
         patterns: ['*']
     ignore:
       # connector-parent decides the ConnId framework the bundle declares. From 1.5.3.0 on it is 1.7, which
-      # midPoint 4.10 refuses to load: the connector disappears from midPoint (see CLAUDE.md). Moving it
+      # midPoint 4.8 and 4.10 refuse to load: the connector disappears from midPoint (see CLAUDE.md). Moving it
       # is a deliberate change tied to the target midPoint, not a routine bump.
       - dependency-name: 'com.evolveum.polygon:connector-parent'
 
