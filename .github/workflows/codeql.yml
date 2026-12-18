@@ -68,6 +68,11 @@ jobs:
           build-mode: ${{ matrix.build-mode }}
           queries: security-extended
 
+      # nexus.evolveum.com sometimes times out on a runner's first connect; see the script.
+      - name: Resolve dependencies
+        if: matrix.build-mode == 'manual'
+        run: .github/scripts/resolve-dependencies.sh
+
       # Main and test sources, without running the tests: analysis needs the compilation, not the results.
       - name: Compile
         if: matrix.build-mode == 'manual'

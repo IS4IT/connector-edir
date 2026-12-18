@@ -77,6 +77,10 @@ jobs:
           mvn -B -ntp org.codehaus.mojo:versions-maven-plugin:2.16.2:set \
             -DnewVersion="$VERSION" -DgenerateBackupPoms=false
 
+      # nexus.evolveum.com sometimes times out on a runner's first connect; see the script.
+      - name: Resolve dependencies
+        run: .github/scripts/resolve-dependencies.sh -Psbom
+
       # The tests already passed in the ci job; this build is the one whose jar is published.
       - name: Build
         run: mvn -B -ntp -Psbom -DskipTests package

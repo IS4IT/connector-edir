@@ -45,6 +45,10 @@ jobs:
           java-version: ${{ matrix.java }}
           cache: maven
 
+      # nexus.evolveum.com sometimes times out on a runner's first connect; see the script.
+      - name: Resolve dependencies
+        run: .github/scripts/resolve-dependencies.sh
+
       # The live suites skip themselves: there is no src/test/resources/test.properties here, and the
       # eDirectory rig cannot run on a hosted runner (licensed image, private registry).
       - name: Build & test
@@ -71,6 +75,10 @@ jobs:
           distribution: temurin
           java-version: '17'
           cache: maven
+
+      # nexus.evolveum.com sometimes times out on a runner's first connect; see the script.
+      - name: Resolve dependencies
+        run: .github/scripts/resolve-dependencies.sh -Psbom
 
       # The SBOM is written in the package phase, by the 'sbom' profile; the build job runs the tests.
       - name: Build the SBOM
