@@ -175,8 +175,13 @@ MINA I/O thread.
   case-insensitively — derived classes are normal in migrated trees.
 - Group membership is reciprocal: `member` on the group plus `groupMembership` on each member,
   and `equivalentToMe` when `manageEquivalenceAttributes` is set. The member writes happen in
-  `postUpdate`, after the group's own `member` has been committed, and have no compensation on
-  partial failure — a known open issue.
+  `postUpdate`, after the group's own `member` has been committed. eDirectory maintains
+  `securityEquals` from `equivalentToMe` itself, but not `groupMembership` from `member` (checked
+  on the rig). There is deliberately no rollback: a failing member write does not stop the loop,
+  and one exception at the end names every member left without `groupMembership`. A retry
+  completes the change, because the permissive modify control (`usePermissiveModify=auto`,
+  advertised by eDirectory 9.3) makes repeating the adds and removes succeed. A member *replace*
+  is refused in `addAttributeModification`, before the group is written.
 - `uidAttribute` defaults to `GUID`, a binary attribute, so `resolveDn` → `searchSingleEntry`
   runs on every update, rename and delete.
 
@@ -225,6 +230,6 @@ What the review established that is easy to get wrong:
 - `SyncStrategy.java:170` reuses `{1}` and leaks nothing today. Fix it by dropping the argument,
   never by renumbering — renumbering creates a default-on full entry dump.
 
-The most substantial known-open item in this fork's own code is reciprocal group membership
-having no compensation on partial failure (`EDirectoryLdapConnector`, `postUpdate` →
-`addGroupMemberShipModifications`).
+Reciprocal group membership has no rollback on partial failure, and that is by design (see
+eDirectory specifics above). Still open there: `equivalentToMe` is updated for `member` but not
+for nested `groupMember`.

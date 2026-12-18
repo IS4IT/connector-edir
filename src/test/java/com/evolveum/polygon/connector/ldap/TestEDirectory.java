@@ -26,6 +26,10 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
+import org.apache.directory.api.ldap.model.entry.Modification;
+import org.apache.directory.api.ldap.model.name.Dn;
+import org.identityconnectors.framework.common.exceptions.ConnectorIOException;
+import org.identityconnectors.framework.common.exceptions.PermissionDeniedException;
 import org.identityconnectors.common.security.GuardedString;
 import org.identityconnectors.framework.api.ConnectorFacade;
 import org.identityconnectors.framework.common.objects.Attribute;
@@ -384,6 +388,94 @@ public class TestEDirectory {
         AssertJUnit.assertTrue(
                 "groupMembership " + groupMembership.getValue() + " does not contain " + groupDn,
                 containsIgnoreCase(groupMembership, groupDn));
+    }
+
+    /**
+     * A replace of members cannot be mirrored onto groupMembership, so it is refused - before the
+     * group is written, not after, which left the group rewritten and the operation failed.
+     */
+    @Test
+    public void test161ReplaceOfMembersLeavesGroupUntouched() {
+        Uid keptUid = createUser("kept-member");
+        Uid otherUid = createUser("replacing-member");
+        String keptDn = dnOf(ocUser, keptUid);
+        Uid groupUid = createGroup("replace-grp", keptDn);
+
+        try {
+            connector.updateDelta(ocGroup, groupUid,
+                    Set.of(AttributeDeltaBuilder.build("member", List.of(dnOf(ocUser, otherUid)))), null);
+            AssertJUnit.fail("Replace of members was accepted");
+        } catch (UnsupportedOperationException expected) {
+            // expected
+        }
+
+        Attribute members = connector.getObject(ocGroup, groupUid, attributesToGet("member"))
+                .getAttributeByName("member");
+        AssertJUnit.assertEquals("Group members changed by a rejected replace: " + members,
+                1, members.getValue().size());
+        AssertJUnit.assertTrue("Group lost its member: " + members, containsIgnoreCase(members, keptDn));
+    }
+
+    /**
+     * When one member's groupMembership cannot be written, the others still are, and the failure
+     * names the member it is about. The group itself is already written at that point; stopping at
+     * the first failure left every later member without groupMembership as well.
+     *
+     * <p>The rig's admin may write everything, so the failure is simulated for one member by a
+     * connector whose modify throws for that DN; all other writes reach the server. Its type
+     * decides whether midPoint retries: a permission problem must stay one, an I/O error must stay
+     * retryable.
+     */
+    @Test
+    public void test162MembershipWritesContinuePastAFailure() {
+        assertPartialMembershipFailure("denied", new PermissionDeniedException("simulated: no write access"),
+                PermissionDeniedException.class);
+        assertPartialMembershipFailure("unreachable", new ConnectorIOException("simulated: connection lost"),
+                ConnectorIOException.class);
+    }
+
+    private void assertPartialMembershipFailure(String purpose, RuntimeException simulated,
+            Class<? extends RuntimeException> expected) {
+        Uid firstUid = createUser("partial-first-" + purpose);
+        Uid failingUid = createUser("partial-failing-" + purpose);
+        Uid lastUid = createUser("partial-last-" + purpose);
+        Uid groupUid = createGroup("partial-grp-" + purpose, dnOf(ocUser, createUser("partial-initial-" + purpose)));
+        String groupDn = dnOf(ocGroup, groupUid);
+        String failingDn = dnOf(ocUser, failingUid);
+
+        EDirectoryLdapConnector failing = new EDirectoryLdapConnector() {
+            @Override
+            protected void modify(Dn dn, List<Modification> modifications, OperationOptions options) {
+                if (dn.getName().equalsIgnoreCase(failingDn)) {
+                    throw simulated;
+                }
+                super.modify(dn, modifications, options);
+            }
+        };
+        failing.init(EDirTestSupport.createConfiguration());
+        try {
+            failing.updateDelta(ocGroup, groupUid, Set.of(AttributeDeltaBuilder.build("member",
+                    List.of(dnOf(ocUser, firstUid), failingDn, dnOf(ocUser, lastUid)), null)),
+                    new OperationOptionsBuilder().build());
+            AssertJUnit.fail("The failed groupMembership write was not reported");
+        } catch (RuntimeException e) {
+            AssertJUnit.assertEquals("Wrong exception type for " + simulated + ": " + e, expected, e.getClass());
+            AssertJUnit.assertTrue("Failure does not name the member: " + e.getMessage(),
+                    e.getMessage().toLowerCase().contains(failingDn.toLowerCase()));
+        } finally {
+            failing.dispose();
+        }
+
+        for (Uid uid : List.of(firstUid, lastUid)) {
+            Attribute groupMembership = connector.getObject(ocUser, uid, attributesToGet("groupMembership"))
+                    .getAttributeByName("groupMembership");
+            AssertJUnit.assertTrue("groupMembership not written on " + dnOf(ocUser, uid) + ": " + groupMembership,
+                    groupMembership != null && containsIgnoreCase(groupMembership, groupDn));
+        }
+    }
+
+    private static OperationOptions attributesToGet(String... attributes) {
+        return new OperationOptionsBuilder().setAttributesToGet(attributes).build();
     }
 
     @Test

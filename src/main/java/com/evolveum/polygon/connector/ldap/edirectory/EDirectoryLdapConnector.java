@@ -33,7 +33,11 @@ import org.apache.directory.api.ldap.model.message.ModifyResponse;
 import org.apache.directory.api.ldap.model.message.ResultCodeEnum;
 import org.apache.directory.api.ldap.model.name.Dn;
 import org.identityconnectors.common.logging.Log;
+import org.identityconnectors.framework.common.exceptions.ConnectorException;
+import org.identityconnectors.framework.common.exceptions.ConnectorIOException;
 import org.identityconnectors.framework.common.exceptions.InvalidAttributeValueException;
+import org.identityconnectors.framework.common.exceptions.OperationTimeoutException;
+import org.identityconnectors.framework.common.exceptions.PermissionDeniedException;
 import org.identityconnectors.framework.common.objects.*;
 import org.identityconnectors.framework.spi.ConnectorClass;
 
@@ -44,6 +48,8 @@ import java.util.stream.Collectors;
 public class EDirectoryLdapConnector extends AbstractLdapConnector<EDirectoryLdapConfiguration> {
 
     private static final Log LOG = Log.getLog(EDirectoryLdapConnector.class);
+
+    private boolean permissiveModifyChecked = false;
 
 	/**
 	 * Creates a schema translator for eDirectory LDAP connector.
@@ -124,6 +130,7 @@ public class EDirectoryLdapConnector extends AbstractLdapConnector<EDirectoryLda
 
 		} else if (getSchemaTranslator().isGroupObjectClass(ldapStructuralObjectClass)) {
 			LOG.info("Processing group object class modification for DN {0}", dn);
+			rejectMemberReplace(dn, delta);
 			// modification handles modification of ordinary attributes - and also modification of "member" itself
 			super.addAttributeModification(dn, modifications, ldapStructuralObjectClass, connIdObjectClass, delta);
 			if (delta.is(getConfiguration().getGroupObjectMemberAttribute())) {
@@ -274,25 +281,35 @@ public class EDirectoryLdapConnector extends AbstractLdapConnector<EDirectoryLda
 		if (getSchemaTranslator().isGroupObjectClass(ldapStructuralObjectClass)) {
 			LOG.info("Post-update processing group object class for DN {0}", dn);
 			for (AttributeDelta delta: deltas) {
+				// A replace was rejected in addAttributeModification, before the group was written.
 				if (delta.is(getConfiguration().getGroupObjectMemberAttribute())) {
 					LOG.info("Updating group member attribute for DN {0}", dn);
 					// this is for group of users; "members"
-					if (delta.getValuesToReplace() != null) {
-						LOG.error("Attempt to replace group members for DN {0}: not supported", dn);
-						throw new UnsupportedOperationException("Replace of group members is not supported");
-					}
 					updateGroupMemberShip(dn, delta, options);
 				}
 				if (delta.is(getConfiguration().getGroupObjectGroupMemberAttribute())) {
 					LOG.info("Updating nested group member attribute for DN {0}", dn);
 					// this is for group of groups (nested); "groupMember"
-					if (delta.getValuesToReplace() != null) {
-						LOG.error("Attempt to replace nested group members for DN {0}: not supported", dn);
-						throw new UnsupportedOperationException("Replace of group members is not supported");
-					}
 					updateGroupMemberShip(dn, delta, options);
 				}
 			}
+		}
+	}
+
+	/**
+	 * The reciprocal groupMembership writes can only follow members being added and removed: a
+	 * replace does not say which members left. It has to be rejected here, while the group's own
+	 * modifications are still being built, because postUpdate runs after they were committed.
+	 */
+	private void rejectMemberReplace(Dn dn, AttributeDelta delta) {
+		if (!getConfiguration().isManageReciprocalGroupAttributes() || delta.getValuesToReplace() == null) {
+			return;
+		}
+		if (delta.is(getConfiguration().getGroupObjectMemberAttribute())
+				|| delta.is(getConfiguration().getGroupObjectGroupMemberAttribute())) {
+			LOG.error("Attempt to replace {0} of group {1}: not supported", delta.getName(), dn);
+			throw new UnsupportedOperationException("Replace of group members is not supported (" + delta.getName()
+					+ " of " + dn + "); add and remove members instead");
 		}
 	}
 	
@@ -305,8 +322,63 @@ public class EDirectoryLdapConnector extends AbstractLdapConnector<EDirectoryLda
 	 */
 	private void updateGroupMemberShip(Dn groupDn, AttributeDelta delta, OperationOptions options) {
 		LOG.info("Updating group membership for group DN {0}, attribute: {1}", groupDn, delta.getName());
-		addGroupMemberShipModifications(groupDn, ModificationOperation.ADD_ATTRIBUTE, delta.getValuesToAdd(), options);
-		addGroupMemberShipModifications(groupDn, ModificationOperation.REMOVE_ATTRIBUTE, delta.getValuesToRemove(), options);
+		warnIfRetryIsNotSafe();
+		Map<Dn, RuntimeException> failures = new LinkedHashMap<>();
+		addGroupMemberShipModifications(groupDn, ModificationOperation.ADD_ATTRIBUTE, delta.getValuesToAdd(), options, failures);
+		addGroupMemberShipModifications(groupDn, ModificationOperation.REMOVE_ATTRIBUTE, delta.getValuesToRemove(), options, failures);
+		if (!failures.isEmpty()) {
+			throw membershipFailure(groupDn, delta, failures);
+		}
+	}
+
+	/**
+	 * The group is already written when a member's groupMembership write fails, so the operation
+	 * fails half done, and only a retry can complete it. That retry repeats the group's own
+	 * modification, which only succeeds with the permissive modify control.
+	 */
+	private void warnIfRetryIsNotSafe() {
+		if (permissiveModifyChecked) {
+			return;
+		}
+		permissiveModifyChecked = true;
+		try {
+			if (!isUsePermissiveModify()) {
+				LOG.warn("Reciprocal group attributes are managed without the permissive modify control "
+						+ "(usePermissiveModify={0}). If a member's groupMembership cannot be written, retrying "
+						+ "the group update will fail on the members already added or removed.",
+						getConfiguration().getUsePermissiveModify());
+			}
+		} catch (LdapException e) {
+			LOG.warn("Could not determine whether the permissive modify control is used: {0}", e.getMessage());
+		}
+	}
+
+	/**
+	 * One exception for every member that could not be written. It is a communication error, which
+	 * midPoint retries, only if every failure was one; a permission problem stays a permission
+	 * problem, since retrying will not fix it.
+	 */
+	private RuntimeException membershipFailure(Dn groupDn, AttributeDelta delta, Map<Dn, RuntimeException> failures) {
+		String details = failures.entrySet().stream()
+				.map(failure -> failure.getKey() + ": " + failure.getValue().getMessage())
+				.collect(Collectors.joining("; "));
+		String message = "Group " + groupDn + " was updated (" + delta.getName() + "), but "
+				+ EDirectoryConstants.ATTRIBUTE_GROUP_MEMBERSHIP_NAME + " could not be updated on "
+				+ failures.size() + " member(s); retrying the operation completes it once the cause is fixed. "
+				+ details;
+		Collection<RuntimeException> causes = failures.values();
+		RuntimeException exception;
+		if (causes.stream().allMatch(e -> e instanceof ConnectorIOException || e instanceof OperationTimeoutException)) {
+			exception = new ConnectorIOException(message);
+		} else if (causes.stream().anyMatch(e -> e instanceof PermissionDeniedException)) {
+			exception = new PermissionDeniedException(message);
+		} else {
+			exception = new ConnectorException(message);
+		}
+		Iterator<RuntimeException> iterator = causes.iterator();
+		exception.initCause(iterator.next());
+		iterator.forEachRemaining(exception::addSuppressed);
+		return exception;
 	}
 
 	/**
@@ -316,8 +388,10 @@ public class EDirectoryLdapConnector extends AbstractLdapConnector<EDirectoryLda
 	 * @param modOp the modification operation (ADD_ATTRIBUTE or REMOVE_ATTRIBUTE)
 	 * @param members the list of member DNs to add or remove
 	 * @param options the operation options
+	 * @param failures collects, by member, the writes that failed; the loop carries on past them
 	 */
-	private void addGroupMemberShipModifications(Dn groupDn, ModificationOperation modOp, List<Object> members, OperationOptions options) {
+	private void addGroupMemberShipModifications(Dn groupDn, ModificationOperation modOp, List<Object> members,
+			OperationOptions options, Map<Dn, RuntimeException> failures) {
 		if (members == null) {
 			LOG.info("No values to process for group membership modification on group {0}", groupDn);
 			return;
@@ -330,7 +404,15 @@ public class EDirectoryLdapConnector extends AbstractLdapConnector<EDirectoryLda
 			mods.add(new DefaultModification(modOp, EDirectoryConstants.ATTRIBUTE_GROUP_MEMBERSHIP_NAME, groupDn.toString()));
 			// No need to update securityEquals. eDirectory is doing that by itself
 			// (the question is why it cannot do also to the groupMembership?)
-			modify(memberDn, mods, options);
+			try {
+				modify(memberDn, mods, options);
+			} catch (RuntimeException e) {
+				// Keep going: the group is already written, and every member that can be updated
+				// should be, rather than leaving all those after this one inconsistent too.
+				LOG.error("Could not {0} {1} {2} on member {3}: {4}", modOp, EDirectoryConstants.ATTRIBUTE_GROUP_MEMBERSHIP_NAME,
+						groupDn, memberDn, e.getMessage());
+				failures.put(memberDn, e);
+			}
 		}
 	}
 
