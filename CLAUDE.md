@@ -148,6 +148,9 @@ MINA I/O thread.
 
 - `__ENABLE__` maps to `loginDisabled` **inverted**. `loginDisabled=FALSE` and an absent
   `loginDisabled` are the same state, so filters use `(!(loginDisabled=TRUE))` for enabled.
+  For the same reason an empty `__ENABLE__` replace (midPoint removing `administrativeStatus`)
+  **enables** the account. That is deliberate, not fail-open — the review flagged it, and it was
+  decided to keep it (`test141ClearingEnableEnables`).
 - `__LOCK_OUT__` is derived from `lockedByIntruder` **and** `loginIntruderResetTime`;
   `determineAttributesToGet` is overridden to request both, since ConnId only knows the one
   attribute `toLdapAttribute` maps it to.
@@ -204,6 +207,6 @@ What the current review established that is easy to get wrong:
 - `SyncStrategy.java:170` reuses `{1}` and leaks nothing today. Fix it by dropping the argument,
   never by renumbering — renumbering creates a default-on full entry dump.
 
-Known-open items in this fork's own code: `__ENABLE__` with an empty REPLACE delta defaults to
-enabled and re-enables a disabled account; and reciprocal group membership has no compensation on
-partial failure (`EDirectoryLdapConnector`, `postUpdate` → `addGroupMemberShipModifications`).
+The most substantial known-open item in this fork's own code is reciprocal group membership
+having no compensation on partial failure (`EDirectoryLdapConnector`, `postUpdate` →
+`addGroupMemberShipModifications`).

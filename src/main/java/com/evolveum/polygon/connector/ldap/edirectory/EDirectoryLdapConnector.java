@@ -92,6 +92,9 @@ public class EDirectoryLdapConnector extends AbstractLdapConnector<EDirectoryLda
 			ObjectClass connIdObjectClass, AttributeDelta delta) {
 		LOG.info("Adding attribute modification for DN {0}, attribute: {1}", dn, delta.getName());
 		if (delta.is(OperationalAttributes.ENABLE_NAME)) {
+			// An empty replace clears __ENABLE__, as when midPoint removes administrativeStatus from
+			// the shadow. eDirectory reads an absent loginDisabled as enabled, so clearing the value
+			// means enabled — deliberately, and as upstream's LdapConnector also treats it.
 			Boolean enabled = Objects.requireNonNullElse(SchemaUtil.getSingleReplaceValue(delta, Boolean.class), true);
 			LOG.info("Processing ENABLE attribute for DN {0}: enabled={1}", dn, enabled);
 			if (enabled) {

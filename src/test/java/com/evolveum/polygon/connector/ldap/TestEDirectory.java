@@ -17,6 +17,7 @@ package com.evolveum.polygon.connector.ldap;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -231,6 +232,25 @@ public class TestEDirectory {
 
         connector.updateDelta(ocUser, uid,
                 Set.of(AttributeDeltaBuilder.build(OperationalAttributes.ENABLE_NAME, Boolean.TRUE)),
+                null);
+        assertSingleValue(connector.getObject(ocUser, uid, null), OperationalAttributes.ENABLE_NAME, Boolean.TRUE);
+    }
+
+    /**
+     * Clearing __ENABLE__ (an empty replace) enables the account. That is a deliberate reading,
+     * not a fallback: eDirectory treats an absent loginDisabled as enabled, and midPoint sends an
+     * empty __ENABLE__ when administrativeStatus is removed from the shadow.
+     */
+    @Test
+    public void test141ClearingEnableEnables() {
+        Uid uid = createUser("clearenable");
+        connector.updateDelta(ocUser, uid,
+                Set.of(AttributeDeltaBuilder.build(OperationalAttributes.ENABLE_NAME, Boolean.FALSE)),
+                null);
+        assertSingleValue(connector.getObject(ocUser, uid, null), OperationalAttributes.ENABLE_NAME, Boolean.FALSE);
+
+        connector.updateDelta(ocUser, uid,
+                Set.of(AttributeDeltaBuilder.build(OperationalAttributes.ENABLE_NAME, Collections.emptyList())),
                 null);
         assertSingleValue(connector.getObject(ocUser, uid, null), OperationalAttributes.ENABLE_NAME, Boolean.TRUE);
     }
