@@ -44,12 +44,14 @@ import org.identityconnectors.framework.common.objects.SyncDelta;
 import org.identityconnectors.framework.common.objects.SyncToken;
 import org.identityconnectors.framework.common.objects.Uid;
 import org.identityconnectors.framework.common.objects.filter.EqualsFilter;
+import org.identityconnectors.framework.spi.SyncTokenResultsHandler;
 import org.testng.AssertJUnit;
 import org.testng.SkipException;
 import org.testng.annotations.BeforeClass;
 import org.testng.annotations.Test;
 
 import com.evolveum.polygon.connector.ldap.edirectory.EDirectoryLdapConfiguration;
+import com.evolveum.polygon.connector.ldap.edirectory.EDirectoryLdapConnector;
 
 /**
  * Integration tests for the eDirectory connector, run directly against ConnId with no
@@ -475,6 +477,60 @@ public class TestEDirectory {
 
         AssertJUnit.assertTrue("Created account " + uid + " did not show up in sync results",
                 deltas.stream().anyMatch(d -> uid.equals(d.getUid())));
+    }
+
+    /**
+     * A handler returning false asks the connector to stop: midPoint does that when the task is
+     * suspended or the run's change limit is reached, and then keeps the old token so the next run
+     * starts over. No further delta may arrive, and no final token either, since that would claim
+     * every change up to it was delivered. The connection must stay usable afterwards.
+     *
+     * <p>Runs on the bare connector. Through a facade, ConnId's result buffer stops forwarding
+     * deltas once the caller says stop, which hides a connector that keeps reading the search.
+     */
+    @Test
+    public void test201SyncStopsWhenHandlerSaysSo() {
+        SyncToken token = connector.getLatestSyncToken(ocUser);
+        Uid first = createUser("syncstop1");
+        Uid second = createUser("syncstop2");
+
+        EDirectoryLdapConnector bare = new EDirectoryLdapConnector();
+        bare.init(EDirTestSupport.createConfiguration());
+        // The facade turns null options into empty ones; the connector itself does not accept null.
+        OperationOptions options = new OperationOptionsBuilder().build();
+        try {
+            List<SyncDelta> delivered = new ArrayList<>();
+            List<SyncToken> finalTokens = new ArrayList<>();
+            bare.sync(ocUser, token, new SyncTokenResultsHandler() {
+                @Override
+                public boolean handle(SyncDelta delta) {
+                    delivered.add(delta);
+                    return false;
+                }
+
+                @Override
+                public void handleResult(SyncToken finalToken) {
+                    finalTokens.add(finalToken);
+                }
+            }, options);
+
+            AssertJUnit.assertEquals("Deltas delivered after the handler asked to stop: " + delivered,
+                    1, delivered.size());
+            AssertJUnit.assertEquals("Final token reported although the sync was stopped: " + finalTokens,
+                    0, finalTokens.size());
+
+            List<SyncDelta> all = new ArrayList<>();
+            bare.sync(ocUser, token, delta -> {
+                all.add(delta);
+                return true;
+            }, options);
+            for (Uid uid : List.of(first, second)) {
+                AssertJUnit.assertTrue("Account " + uid + " missing from the full sync after the stopped one",
+                        all.stream().anyMatch(d -> uid.equals(d.getUid())));
+            }
+        } finally {
+            bare.dispose();
+        }
     }
 
     @Test

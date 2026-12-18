@@ -112,6 +112,7 @@ public class ModifyTimestampSyncStrategy<C extends AbstractLdapConfiguration> ex
 
         int numFoundEntries = 0;
         int numProcessedEntries = 0;
+        boolean stoppedByHandler = false;
 
         LdapNetworkConnection connection = getConnectionManager().getConnection(getSchemaTranslator().toDn(baseContext), options);
         if (LOG.isOk()) {
@@ -164,12 +165,18 @@ public class ModifyTimestampSyncStrategy<C extends AbstractLdapConfiguration> ex
                         icfObjectClassInfo, entry, options);
                 deltaBuilder.setObject(targetObject);
 
-                handler.handle(deltaBuilder.build());
+                boolean proceed = handler.handle(deltaBuilder.build());
                 numProcessedEntries++;
+                if (!proceed) {
+                    stoppedByHandler = true;
+                    break;
+                }
             }
 
+            // On an early stop the search is not done; closing the cursor abandons it.
             LdapUtil.closeCursor(searchCursor);
-            LOG.ok("Search DN {0} with {1}: {2} entries, {3} processed", baseContext, searchFilter, numFoundEntries, numProcessedEntries);
+            LOG.ok("Search DN {0} with {1}: {2} entries, {3} processed{4}", baseContext, searchFilter,
+                    numFoundEntries, numProcessedEntries, stoppedByHandler ? ", stopped by the handler" : "");
 
         } catch (LdapException e) {
             OperationLog.logOperationErr(connection, "Search ERR {0}: {1}", e.getClass().getName(), e.getMessage(), e);
@@ -180,7 +187,9 @@ public class ModifyTimestampSyncStrategy<C extends AbstractLdapConfiguration> ex
         // Send a final token with the time that the scan started. This will stop repeating the
         // last change over and over again.
         // NOTE: this assumes that the clock of client and server are synchronized
-        if (handler instanceof SyncTokenResultsHandler) {
+        // Not when the handler stopped the sync: the final token would claim that every change up to
+        // it was delivered.
+        if (!stoppedByHandler && handler instanceof SyncTokenResultsHandler) {
             ((SyncTokenResultsHandler)handler).handleResult(finalToken);
         }
 
