@@ -1084,15 +1084,16 @@ public abstract class AbstractLdapConnector<C extends AbstractLdapConfiguration>
         }
 
         OperationLog.logOperationRes(connection, "Add RES {0}: {1}", dnStringFromName, addResponse.getLdapResult());
-        connectionLog.success(connection, "add", dnStringFromName);
 
         // Do NOT return the connection here. We want to use the same connection for read-after-create.
 
         if (addResponse.getLdapResult().getResultCode() != ResultCodeEnum.SUCCESS) {
+            connectionLog.error(connection, "add", addResponse.getLdapResult(), dnStringFromName);
             connectionManager.returnConnection(connection);
             LOG.error("Add operation failed for DN {0}: {1}", dnStringFromName, addResponse.getLdapResult());
             throw processCreateResult(dnStringFromName, addResponse);
         }
+        connectionLog.success(connection, "add", dnStringFromName);
         LOG.info("LDAP entry created successfully for DN {0}", dnStringFromName);
 
         String uidAttributeName = configuration.getUidAttribute();
@@ -1691,12 +1692,12 @@ public abstract class AbstractLdapConnector<C extends AbstractLdapConfiguration>
             if (LOG.isOk()) {
                 OperationLog.logOperationRes(connection, "Modify RES {0}: {1}", dn, modifyResponse.getLdapResult());
             }
-            connectionLog.success(connection, "modify", dn);
-
             if (modifyResponse.getLdapResult().getResultCode() != ResultCodeEnum.SUCCESS) {
+                connectionLog.error(connection, "modify", modifyResponse.getLdapResult(), dn);
                 LOG.error("Modify operation failed for DN {0}: {1}", dn, modifyResponse.getLdapResult());
                 throw processModifyResult(dn, modifications, modifyResponse);
             }
+            connectionLog.success(connection, "modify", dn);
             LOG.info("Modify operation completed successfully for DN {0}", dn);
         } catch (LdapException e) {
             OperationLog.logOperationErr(connection, "Modify ERROR {0}: {1}: {2}", dn, dumpModifications(modifications), e.getMessage(), e);
@@ -2028,6 +2029,7 @@ public abstract class AbstractLdapConnector<C extends AbstractLdapConfiguration>
 
         } catch (LdapException e) {
             OperationLog.logOperationErr(connection, "Delete ERROR {0}: {1}", dn, e.getMessage(), e);
+            connectionLog.error(connection, "delete", e, dn);
             throw processLdapException("Failed to delete entry with DN "+dn+" (UID="+uid+")", e);
         } finally {
             connectionManager.returnConnection(connection);

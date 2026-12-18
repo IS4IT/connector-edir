@@ -28,6 +28,8 @@ import java.util.Set;
 
 import org.apache.directory.api.ldap.model.entry.Modification;
 import org.apache.directory.api.ldap.model.name.Dn;
+import org.identityconnectors.framework.common.exceptions.AlreadyExistsException;
+import org.identityconnectors.framework.common.exceptions.ConnectorException;
 import org.identityconnectors.framework.common.exceptions.ConnectorIOException;
 import org.identityconnectors.framework.common.exceptions.PermissionDeniedException;
 import org.identityconnectors.common.security.GuardedString;
@@ -507,7 +509,7 @@ public class TestEDirectory {
         attributes.add(AttributeBuilder.build(OperationalAttributes.PASSWORD_NAME,
                 new GuardedString(testPassword.toCharArray())));
 
-        String log = captureStdOut(() -> connector.create(ocUser, attributes, null));
+        String log = captureLog(() -> connector.create(ocUser, attributes, null));
 
         AssertJUnit.assertTrue("The add request for " + cn + " was not logged, so this test proves nothing",
                 log.contains("Add REQ Entry") && log.contains(cn));
@@ -516,29 +518,45 @@ public class TestEDirectory {
                 log.toLowerCase().contains(hexBytes(testPassword)));
     }
 
-    private static String captureStdOut(Runnable action) {
-        PrintStream original = System.out;
+    /**
+     * Runs the action and returns what ConnId's default logger wrote meanwhile: ERROR records go to
+     * System.err, everything else to System.out. Both streams still reach the console.
+     */
+    private static String captureLog(Runnable action) {
+        PrintStream originalOut = System.out;
+        PrintStream originalErr = System.err;
         ByteArrayOutputStream captured = new ByteArrayOutputStream();
-        System.setOut(new PrintStream(new OutputStream() {
+        System.setOut(tee(originalOut, captured));
+        System.setErr(tee(originalErr, captured));
+        try {
+            action.run();
+        } finally {
+            System.out.flush();
+            System.err.flush();
+            System.setOut(originalOut);
+            System.setErr(originalErr);
+        }
+        return captured.toString(StandardCharsets.UTF_8);
+    }
+
+    private static PrintStream tee(PrintStream original, ByteArrayOutputStream captured) {
+        return new PrintStream(new OutputStream() {
             @Override
             public void write(int b) {
-                captured.write(b);
+                synchronized (captured) {
+                    captured.write(b);
+                }
                 original.write(b);
             }
 
             @Override
             public void write(byte[] b, int off, int len) {
-                captured.write(b, off, len);
+                synchronized (captured) {
+                    captured.write(b, off, len);
+                }
                 original.write(b, off, len);
             }
-        }, true, StandardCharsets.UTF_8));
-        try {
-            action.run();
-        } finally {
-            System.out.flush();
-            System.setOut(original);
-        }
-        return captured.toString(StandardCharsets.UTF_8);
+        }, true, StandardCharsets.UTF_8);
     }
 
     /** As the Directory API prints a binary value: "0x51 0x77 ...", lower-cased for comparison. */
@@ -551,6 +569,59 @@ public class TestEDirectory {
             sb.append(String.format("0x%02x", b));
         }
         return sb.toString();
+    }
+
+    /**
+     * The connection log records an add the server refused as an error, not as a success. The
+     * connector used to log success as soon as the response arrived, before reading its result.
+     */
+    @Test
+    public void test172RefusedAddIsNotLoggedAsSuccess() {
+        String cn = uniqueName("duplicate");
+        createUserWithCn(cn);
+
+        String log = captureLog(() -> {
+            try {
+                createUserWithCn(cn);
+                AssertJUnit.fail("A second entry with the same DN was created");
+            } catch (AlreadyExistsException expected) {
+                // expected
+            }
+        });
+
+        assertConnectionLog(log, "add", "cn=" + cn);
+    }
+
+    /** The same for a modify: here eDirectory refuses to change the naming attribute. */
+    @Test
+    public void test173RefusedModifyIsNotLoggedAsSuccess() {
+        Uid uid = createUser("rdn-change");
+        String dn = dnOf(ocUser, uid);
+
+        String log = captureLog(() -> {
+            try {
+                connector.updateDelta(ocUser, uid,
+                        Set.of(AttributeDeltaBuilder.build("cn", "renamed-" + EDirTestSupport.RUN_ID)), null);
+                AssertJUnit.fail("Changing the naming attribute was accepted");
+            } catch (ConnectorException expected) {
+                // expected: refused by the server
+            }
+        });
+
+        assertConnectionLog(log, "modify", dn);
+    }
+
+    private static void assertConnectionLog(String log, String operation, String dn) {
+        String dnLower = dn.toLowerCase();
+        List<String> records = log.lines()
+                .filter(line -> line.contains("Message: CONN ") && line.contains(" " + operation + " ")
+                        && line.toLowerCase().contains(dnLower))
+                .collect(java.util.stream.Collectors.toList());
+        AssertJUnit.assertTrue("Refused " + operation + " logged as success: " + records,
+                records.stream().noneMatch(line -> line.contains(" " + operation + " success")));
+        AssertJUnit.assertTrue("Refused " + operation + " not logged as an error at ERROR: " + records,
+                records.stream().anyMatch(line -> line.contains(" " + operation + " error: ")
+                        && line.contains("Level: ERROR")));
     }
 
     /** modifyTimestamp-based sync: a token taken before a create has to yield that create. */
