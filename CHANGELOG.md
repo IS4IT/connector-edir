@@ -6,9 +6,12 @@ All notable changes to this connector are recorded here. The format follows
 
 ## [Unreleased]
 
+## [3.0.0] - 2026-12-18
+
 The first release of this connector under its own version line. Earlier builds carried the version of
-Evolveum's connector-ldap they were taken from (up to 3.9.3-SNAPSHOT); midPoint registers 1.0.0 as a new
-`ConnectorType`, so move each resource's `connectorRef` to it (README, "Installing").
+Evolveum's connector-ldap they were taken from (up to 3.9.3-SNAPSHOT); 3.0.0 is newer than all of them,
+despite the lower number. midPoint registers it as a new `ConnectorType`, so move each resource's
+`connectorRef` to it (README, "Installing").
 
 ### Added
 
