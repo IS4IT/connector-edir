@@ -344,8 +344,8 @@ final class EDirTestSupport {
         config.setGroupObjectClass(groupObjectClass().getObjectClassValue());
         config.setPagingStrategy(AbstractLdapConfiguration.PAGING_STRATEGY_SPR);
         config.setSynchronizationStrategy(AbstractLdapConfiguration.SYNCHRONIZATION_STRATEGY_MODIFY_TIMESTAMP);
-        // eDirectory commonly serves a self-signed certificate, the rig included. This is
-        // also the connector's own default, so it doubles as a check that it still holds.
+        // eDirectory commonly serves a self-signed certificate, the rig included. The
+        // connector's default is false, so this has to be set explicitly.
         config.setAllowUntrustedSsl(true);
         return config;
     }
