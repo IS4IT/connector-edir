@@ -415,13 +415,15 @@ public class ConnectionManager<C extends AbstractLdapConfiguration> {
             try {
                 rootDse = fetchRootDse(defaultPool.getConnection(null), SchemaConstants.SUPPORTED_CONTROL_AT);
             } catch (LdapException e) {
-                throw new ConnectorIOException("Error getting changelog data from root DSE: " + e.getMessage(), e);
+                throw new ConnectorIOException("Error getting supported controls from root DSE: " + e.getMessage(), e);
             }
             attr = rootDse.get(SchemaConstants.SUPPORTED_CONTROL_AT);
         }
         if (attr == null) {
             // Still no luck? Bad, bad server! We have nothing to do here, but at least warn the user.
+            // Treat it as no control supported, and remember that, so as not to ask on every search.
             LOG.warn("Cannot fetch supported controls from root DSE. Is security too tight or is your server mad?");
+            supportedControls = Collections.emptyList();
         } else {
             supportedControls = new ArrayList<>(attr.size());
             for ( Value value : attr ) {
