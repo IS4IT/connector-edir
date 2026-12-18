@@ -1,0 +1,79 @@
+# Copyright (c) 2026 IS4IT
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Static analysis with CodeQL: the Java sources, and the workflows themselves (script injection through
+# untrusted event values, over-broad tokens). Findings land in the repository's Security tab as code
+# scanning alerts; they do not fail the run. A finding in a file kept identical to upstream is usually an
+# upstream bug (see CLAUDE.md, "The fork relationship").
+#
+# The weekly run catches what a new CodeQL query finds in code that has not changed.
+name: CodeQL
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: '23 4 * * 1'   # Mondays 04:23 UTC
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: codeql-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  analyze:
+    name: CodeQL (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ matrix.timeout }}
+    permissions:
+      contents: read
+      security-events: write   # upload the results to code scanning
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Built by hand rather than autobuild, so CodeQL sees the same compilation 'mvn verify' does.
+          - language: java-kotlin
+            build-mode: manual
+            timeout: 30
+          - language: actions
+            build-mode: none
+            timeout: 10
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false   # nothing here pushes; keep the token out of .git/config
+
+      - name: Set up JDK 17
+        if: matrix.build-mode == 'manual'
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+          # Restore only. test-compile resolves part of what CI's builds need, and a cache saved from it
+          # would take the key (one save per key) before CI could save the whole set.
+          cache-read-only: true
+
+      - name: Initialise CodeQL
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+          queries: security-extended
+
+      # Main and test sources, without running the tests: analysis needs the compilation, not the results.
+      - name: Compile
+        if: matrix.build-mode == 'manual'
+        run: mvn -B -ntp -DskipTests test-compile
+
+      - name: Analyse
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          category: /language:${{ matrix.language }}

@@ -1,0 +1,23 @@
+# Copyright (c) 2026 IS4IT
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Checks run on every commit, once 'pre-commit install' has been run in the clone. The CI 'Secret scan'
+# job repeats the gitleaks check for every push, so a clone without the hook is caught there.
+#
+# Revisions are commit SHAs, not tags: a tag can be moved to other code, a SHA cannot. Update them with
+# 'pre-commit autoupdate --freeze'.
+repos:
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: 83d9cd684c87d95d656c1458ef04895a7f1cbd8e  # frozen: v8.30.1
+    hooks:
+      - id: gitleaks
+
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: 3e8a8703264a2f4a69428a0aa4dcb512790b2c8c  # frozen: v6.0.0
+    hooks:
+      - id: check-merge-conflict
+      - id: check-added-large-files
+      # resource-edir.xml and the assembly descriptor: one that is not well-formed is caught here.
+      - id: check-xml
+      - id: check-yaml

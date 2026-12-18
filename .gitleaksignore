@@ -1,0 +1,17 @@
+# Copyright (c) 2026 IS4IT
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Findings gitleaks reports that are not secrets, one fingerprint per line (commit:file:rule:line). A
+# fingerprint names one commit, so a password line that is changed or added later is reported again.
+
+# The password the live tests give the accounts they create, and its commented-out default in the example
+# test configuration. It guards nothing but throwaway test entries.
+f720125bc1cfe7798d39f1001814f2fea57aae54:src/test/java/com/evolveum/polygon/connector/ldap/EDirTestSupport.java:generic-api-key:169
+f720125bc1cfe7798d39f1001814f2fea57aae54:src/test/resources/test.properties.example:generic-api-key:52
+00e7f9b0aafa51d4b432a1ecb7f3196d01df5098:src/test/java/com/evolveum/polygon/connector/ldap/TestEDirectory.java:generic-api-key:78
+
+# The docker/ rig's midPoint administrator password, in the rig's example .env and the example test
+# configuration. It guards nothing but a local container.
+f720125bc1cfe7798d39f1001814f2fea57aae54:src/test/resources/test.properties.example:generic-api-key:62
+074f5c4b63456601741ecbc0799334c2f3e718f6:docker/.env.example:generic-api-key:55

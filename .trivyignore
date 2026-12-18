@@ -1,0 +1,15 @@
+# Copyright (c) 2026 IS4IT
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Exceptions to CI's vulnerability check, which fails on any HIGH or CRITICAL CVE in a library in the
+# connector's SBOM. An entry is for a CVE that cannot be fixed yet, typically one in api-all or what it
+# pulls in, waiting for an Apache Directory API release, and that does not reach the connector's use of
+# the library.
+#
+# Every entry carries an expiry date, at most 90 days out, and the reason on the line above it. Once the
+# date has passed, Trivy no longer honours the entry and the check fails again, so the exception is
+# either renewed on purpose or the CVE is gone. Format:
+#
+#   # <library> <version>: <why the connector is not exposed>. Gone with <the release that fixes it>.
+#   CVE-YYYY-NNNNN exp:YYYY-MM-DD

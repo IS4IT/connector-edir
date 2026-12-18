@@ -1,17 +1,51 @@
 # connector-edir
 Polygon/ConnId EDirectory Connector based on ApacheDS client SDK
 
-This branch restores the EDirectoryLdapConnector, which was removed a few years ago. See https://docs.evolveum.com/connectors/connectors/com.evolveum.polygon.connector.ldap.edirectory.EDirectoryLdapConnector/ for the details.
+This connector restores the EDirectoryLdapConnector, which was removed from Evolveum's
+[connector-ldap](https://github.com/Evolveum/connector-ldap) a few years ago. See
+https://docs.evolveum.com/connectors/connectors/com.evolveum.polygon.connector.ldap.edirectory.EDirectoryLdapConnector/
+for the details.
 
-In this branch, the generic LDAP connector and the AD connector are removed, so it can be build without duplicating them. We keep this in the same project, so cherry-picking commits for the common code base remains easy.
+It is built from a stripped copy of connector-ldap: the generic LDAP connector and the AD
+connector are removed, and the shared base classes keep their package and layout, so commits
+to the common code base can still be cherry-picked in both directions.
 
-To use this connector to a MidPoint instance
+## Installing
 
-* build the project in IntelliJ IDEA using the Maven "package" target
-* copy `target/connector-edir-<version>.jar` to `/opt/midpoint/var/icf-connectors` on the MidPoint server and/or `/connid-connector-server/bundles/` on the ConnID Java Connector Server — that jar only, **not** the `-sources` jar `maven-source-plugin` leaves beside it, which ConnID tries to parse as a bundle and fails on at startup
-* restart the MidPoint Server and/or ConnID Java Connector Server
+Download `connector-edir-<version>.jar` from the
+[Releases](https://github.com/IS4IT/connector-edir/releases) page, then:
 
-There is a Docker test rig with eDirectory and MidPoint under `docker/`; see `docker/README.md`.
+* copy it to `/opt/midpoint/var/icf-connectors` on the midPoint server and/or
+  `/connid-connector-server/bundles/` on the ConnId Java Connector Server
+* restart midPoint and/or the ConnId Java Connector Server
+
+To build it yourself instead, run `mvn clean package` (Java 17) and take
+`target/connector-edir-<version>.jar` — that jar only, **not** the `-sources` jar
+`maven-source-plugin` leaves beside it, which ConnId tries to parse as a bundle and fails on
+at startup.
+
+Every release registers in midPoint as a new `ConnectorType`, because midPoint tells
+connector versions apart. After dropping in a new version, point each resource's
+`connectorRef` at the new `ConnectorType` (by OID, or by stripping the `oid` attribute so the
+filter resolves again, as in step 4 below), then remove the old jar.
+
+There is a Docker test rig with eDirectory and midPoint under `docker/`; see `docker/README.md`.
+
+### Verifying a release
+
+Each release carries `connector-edir-<version>.jar.sha256`, a build provenance attestation
+and an SBOM (`connector-edir-<version>.cdx.json`) attested against the jar. To check a
+download:
+
+```bash
+sha256sum -c connector-edir-<version>.jar.sha256
+gh attestation verify connector-edir-<version>.jar --repo IS4IT/connector-edir
+gh attestation verify connector-edir-<version>.jar --repo IS4IT/connector-edir \
+  --predicate-type https://cyclonedx.org/bom
+```
+
+The attestations prove the jar was built by this repository's release workflow from the
+tagged commit.
 
 ## Live synchronization
 

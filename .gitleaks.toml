@@ -1,0 +1,9 @@
+# Copyright (c) 2026 IS4IT
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# gitleaks configuration, read by the CI 'Secret scan' job and the pre-commit hook. It extends the stock
+# rules rather than replacing them. Known non-secrets are listed by fingerprint in .gitleaksignore.
+
+[extend]
+useDefault = true

@@ -1,0 +1,26 @@
+# Copyright (c) 2026 IS4IT
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# The licences the libraries in the connector's SBOM may carry, checked against target/bom.json by
+# .github/scripts/check-licences.py in CI. The list is what the SBOM held when the check was introduced
+# (2026-12-18), not a statement that anything else is forbidden: its job is to make the next new licence
+# fail the build until someone has looked at it. Adding a line here is that look: check the licence lets
+# the connector, under Apache-2.0, redistribute the library in the jar's lib/ folder.
+#
+# The SBOM lists two libraries the jar does not bundle, since both are compile-time only for the
+# connector and supplied by midPoint or the connector server at run time: connector-framework (left out
+# by src/main/assembly/connector.xml) and slf4j-api (provided scope).
+#
+# Licences, as SPDX identifiers, one per line:
+Apache-2.0
+MIT
+# connector-framework only, which the jar does not bundle (see above).
+CDDL-1.0
+
+# Libraries whose POM declares no licence, so the SBOM has none to check, with the licence established by
+# hand: a group:artifact pattern ('*' matches anything), then that licence, which must be listed above.
+#
+# Evolveum's connector-common is Apache-2.0 (the LICENSE of Evolveum/polygon, where it is built), but its
+# POM carries no <licenses> block.
+com.evolveum.polygon:connector-common  Apache-2.0

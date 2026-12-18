@@ -17,7 +17,7 @@ connector and three of the four sync strategies were deleted. What remains is th
 
 The shared base classes are kept in-tree, in their original
 `com.evolveum.polygon.connector.ldap` package, **specifically so upstream commits stay
-cherry-pickable** (`README.md:6`). Do not repackage, rename or "tidy" them; that is the one
+cherry-pickable** (README intro). Do not repackage, rename or "tidy" them; that is the one
 thing the layout exists to protect.
 
 Before changing a file, know which kind it is. Roughly 18 files under `src/main/java` are
@@ -39,6 +39,19 @@ ones and groups them into suggested PRs. Note the remote is called `upstream`, a
 local branch literally named `upstream/master`, so refs are ambiguous — always use
 `refs/remotes/upstream/master`.
 
+### Repositories and remotes
+
+- `origin` — `IS4IT/connector-edir`, this connector. A standalone repository, **not** a GitHub fork,
+  default branch `main`. Its tags are this connector's own releases (`v1.0.0`, …) and nothing else.
+- `upstream` — `Evolveum/connector-ldap`, fetched with `tagOpt --no-tags`. Upstream's tags
+  (`v3.9.4`, …) must never reach this clone or `origin`: a pushed `v*` tag starts a release.
+  Do not `git fetch --tags upstream` or `git push --tags`.
+- `fork` — `IS4IT/connector-ldap`, the GitHub fork of upstream. Pull requests to Evolveum are
+  opened from it; it holds the `pr/*` branches and nothing of this connector.
+
+Cherry-picks go either way within this one clone: an upstream commit onto `main`, or a fix from
+`main` onto a `pr/*` branch.
+
 Fork-local divergences worth knowing: `timeout` was renamed to `globalTimeout`, `port` is
 `Integer` rather than `int` (so it can be missing; `validate()` refuses that), and `DiscoverConfigurationOp` was dropped from the implements
 clause while its methods remain behind commented-out `//@Override` (so wizard discovery and the
@@ -51,13 +64,14 @@ A fix to upstream code is made here first, then prepared for Evolveum as a local
 adapted to upstream (`LdapConfiguration`, `LdapConnector`, embedded OpenDJ in `TestOpenDj` instead of
 the rig), a `CHANGELOG.MD` entry (uppercase extension) under `[Unreleased]`, and a full upstream
 `mvn test`. New test files there carry `/* SPDX-License-Identifier: Apache-2.0 */`, not an Evolveum
-copyright. The branches are not pushed; which exist is listed in `docs/review/99-summary.md`. They
+copyright. A branch is pushed to `fork` only when its PR is opened; which exist is listed in
+`docs/review/99-summary.md`. They
 are independent of each other, so some conflict when merged in sequence. The OpenDJ suite binds port
 10389, so two upstream suites cannot run at the same time.
 
 ### Syncing with upstream
 
-Upstream was last reviewed for this branch at `8f7b69a` (2026-11-25). Everything up to there
+Upstream was last reviewed for this connector at `8f7b69a` (2026-11-25). Everything up to there
 that touches code this fork kept is in, except changes that need a newer ConnId framework:
 
 - **Do not bump `connector-parent` past `1.5.3.0-M3`.** `1.5.3.0` moves the ConnId framework
@@ -80,11 +94,37 @@ mvn test -Dtest=TestEDirectory#test145EnableFilterAgreesWithRead   # one method
 ```
 
 Java 17. TestNG, not JUnit — surefire needs the explicit `surefire-testng` provider declared in
-`pom.xml`, or every test is skipped silently. **No static analysis is configured** (no spotbugs,
-pmd, checkstyle, errorprone) and none is inherited from `connector-parent`.
+`pom.xml`, or every test is skipped silently. **No static analysis runs in the build** (no
+spotbugs, pmd, checkstyle, errorprone) and none is inherited from `connector-parent`; CodeQL runs on
+GitHub only (see "CI and releases").
 
 When shelling out, note that `mvn ... | tail` masks the exit status; use `set -o pipefail` before
 concluding a build passed.
+
+### CI and releases
+
+`.github/workflows/`, adapted from midpoint-diff:
+
+- `ci.yml` (push and PR to `main`): `mvn verify` on JDK 17 and 21, which runs only the tests that
+  need no server; `.github/scripts/check-manifest.sh`, which fails unless the bundle declares
+  framework 1.6.x and is named `com.evolveum.polygon.connector-edir`; the licence allowlist
+  (`.github/sbom-licences.txt`) and Trivy (HIGH/CRITICAL, exceptions in `.trivyignore` with an
+  expiry date) on the SBOM from `mvn -Psbom package`; gitleaks over the whole history.
+- `codeql.yml` (Java and the workflows, weekly too) and `dependency-graph.yml` (for Dependabot).
+- `release.yml`, on a `vX.Y.Z` or `vX.Y.Z-*` tag: runs CI on the tagged commit, `versions:set` to
+  the tag, checks the manifest version, and publishes a GitHub Release with the jar, its `.sha256`
+  and the SBOM, plus provenance and SBOM attestations. Notes come from the version's
+  `CHANGELOG.md` section. The pom stays on `-SNAPSHOT`. To release: rename `[Unreleased]` in
+  `CHANGELOG.md` to the version, commit "Release X.Y.Z", `git tag -a vX.Y.Z -m "connector-edir
+  X.Y.Z"`, `git push origin vX.Y.Z`.
+
+Dependabot (`.github/dependabot.yml`) ignores `connector-parent`, for the framework reason above.
+gitleaks findings that are not secrets (the rig's throwaway passwords) are listed by fingerprint
+in `.gitleaksignore`; a changed password line is reported again. The rig's eDirectory image cannot
+run on hosted runners, so the live suites never run in CI.
+
+The release version becomes `ConnectorBundle-Version` and so midPoint's `connectorVersion`: every
+release is a new `ConnectorType`, and resources need their `connectorRef` moved to it.
 
 ### Tests that need no server
 

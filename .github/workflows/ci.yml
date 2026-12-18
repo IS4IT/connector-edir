@@ -1,0 +1,131 @@
+# Copyright (c) 2026 IS4IT
+#
+# SPDX-License-Identifier: Apache-2.0
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+  # The release workflow runs all of this on the tagged commit before it publishes anything.
+  workflow_call:
+
+permissions:
+  contents: read
+
+# Cancel superseded runs on the same ref (e.g. rapid pushes to a PR). A run called by a release is grouped
+# under its tag, so a push to main cannot cancel it.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build & test (JDK ${{ matrix.java }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # 17 is the compile target and what midPoint 4.10 needs at least; 21 is what it usually runs on.
+        java: ['17', '21']
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false   # nothing here pushes; keep the token out of .git/config
+
+      - name: Set up JDK ${{ matrix.java }}
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java }}
+          cache: maven
+
+      # The live suites skip themselves: there is no src/test/resources/test.properties here, and the
+      # eDirectory rig cannot run on a hosted runner (licensed image, private registry).
+      - name: Build & test
+        run: mvn -B -ntp verify
+
+      # The bundle identity midPoint sees, read from the jar that gets deployed (not the -sources jar).
+      - name: Check the bundle manifest
+        run: .github/scripts/check-manifest.sh
+
+  # Both checks read the CycloneDX SBOM, so they judge the libraries the connector is built with.
+  dependencies:
+    name: Licences & vulnerabilities
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false   # nothing here pushes; keep the token out of .git/config
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+
+      # The SBOM is written in the package phase, by the 'sbom' profile; the build job runs the tests.
+      - name: Build the SBOM
+        run: mvn -B -ntp -Psbom -DskipTests package
+
+      # A licence not in the allowlist fails here; the file says what to check before adding one.
+      - name: Check the licences
+        run: python3 -I .github/scripts/check-licences.py target/bom.json .github/sbom-licences.txt
+
+      # Downloaded and checked against the release's published SHA-256. The scan uses the SBOM's Maven
+      # coordinates, so it needs only Trivy's vulnerability database, not its Java one.
+      - name: Install Trivy
+        env:
+          TRIVY_VERSION: 0.75.0
+          TRIVY_SHA256: c6e65abddb348e25f10549df887045629cf28cc72453cd1c63acb717316b3f3f
+        run: |
+          tarball="trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          curl -fsSLo "$RUNNER_TEMP/$tarball" \
+            "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/${tarball}"
+          echo "${TRIVY_SHA256}  $RUNNER_TEMP/$tarball" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$tarball" -C "$RUNNER_TEMP" trivy
+
+      # Any HIGH or CRITICAL CVE fails, fixed upstream or not. An exception goes into .trivyignore with an
+      # expiry date, after which it stops applying.
+      - name: Check for known vulnerabilities
+        run: |
+          "$RUNNER_TEMP/trivy" sbom --severity CRITICAL,HIGH --exit-code 1 --ignorefile .trivyignore \
+            --skip-java-db-update target/bom.json
+
+  secrets:
+    name: Secret scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false   # nothing here pushes; keep the token out of .git/config
+          fetch-depth: 0   # the whole history: a secret removed in a later commit is still published
+
+      # The CLI rather than gitleaks-action, which needs a paid licence on an organisation's repositories.
+      # The download is checked against the release's published SHA-256, so a replaced asset fails here.
+      - name: Install gitleaks
+        env:
+          GITLEAKS_VERSION: 8.30.1
+          GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+        run: |
+          tarball="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSLo "$RUNNER_TEMP/$tarball" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${tarball}"
+          echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/$tarball" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$tarball" -C "$RUNNER_TEMP" gitleaks
+
+      # Reads .gitleaks.toml and .gitleaksignore from the checkout. --redact keeps a found secret out of
+      # this public log.
+      - name: Scan the history
+        run: |
+          "$RUNNER_TEMP/gitleaks" git --redact --no-banner .

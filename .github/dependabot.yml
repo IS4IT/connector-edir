@@ -1,0 +1,29 @@
+# Copyright (c) 2026 IS4IT
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Routine version bumps, once a month, one pull request per ecosystem. Security fixes for a known
+# vulnerability are separate: Dependabot opens those as soon as an alert appears, whatever this schedule.
+version: 2
+updates:
+  - package-ecosystem: maven
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      maven:
+        patterns: ['*']
+    ignore:
+      # connector-parent decides the ConnId framework the bundle declares. From 1.5.3.0 on it is 1.7, which
+      # midPoint 4.10 refuses to load: the connector disappears from midPoint (see CLAUDE.md). Moving it
+      # is a deliberate change tied to the target midPoint, not a routine bump.
+      - dependency-name: 'com.evolveum.polygon:connector-parent'
+
+  # The SHA pins in .github/workflows, kept current with their version comments.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ['*']

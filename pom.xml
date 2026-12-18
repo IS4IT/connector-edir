@@ -25,7 +25,7 @@
     </parent>
 
     <artifactId>connector-edir</artifactId>
-    <version>3.9.3-SNAPSHOT</version>
+    <version>1.0.0-SNAPSHOT</version>
     <packaging>jar</packaging>
 
     <name>eDirectory Connector</name>
@@ -179,8 +179,17 @@
                     <plugin>
                         <groupId>org.cyclonedx</groupId>
                         <artifactId>cyclonedx-maven-plugin</artifactId>
+                        <!-- Not managed by connector-parent: without a version Maven resolves whatever is newest. -->
+                        <version>2.9.3</version>
+                        <!-- Only what the connector jar bundles under lib/: provided (framework, slf4j) and test
+                             dependencies are left out, so the licence and CVE checks judge what actually ships. -->
                         <configuration>
                             <projectType>library</projectType>
+                            <outputFormat>json</outputFormat>
+                            <outputName>bom</outputName>
+                            <includeProvidedScope>false</includeProvidedScope>
+                            <includeTestScope>false</includeTestScope>
+                            <includeSystemScope>false</includeSystemScope>
                         </configuration>
                         <executions>
                             <execution>

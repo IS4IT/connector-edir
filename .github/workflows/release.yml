@@ -1,0 +1,144 @@
+# Copyright (c) 2026 IS4IT
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Release: pushing a version tag (e.g. v1.0.0) first runs the whole CI workflow on the tagged commit. Only
+# if all of it passes does it build the connector jar stamped with the tag's version and publish a GitHub
+# Release with the jar, its SHA-256 and the SBOM attached, each labelled with what it is. The notes are the
+# version's section of CHANGELOG.md plus a Downloads section. The pom stays on -SNAPSHOT; the tag is the
+# single source of truth for the release version, applied with versions:set.
+#
+# The tag's version becomes the bundle's ConnectorBundle-Version, which midPoint stores as the
+# ConnectorType's connectorVersion: each release registers as a new ConnectorType, and resources are
+# moved to it by changing their connectorRef (README, "Upgrading").
+#
+# What a release can be checked against (README, "Verifying a release"): the jar carries a SLSA build
+# provenance attestation and an SBOM attestation for connector-edir-<version>.cdx.json, both keyless,
+# signed with a short-lived Sigstore certificate issued to this workflow.
+#
+# To cut a release: move CHANGELOG.md's Unreleased section to the new version, commit it as
+# "Release 1.0.0", then:
+#   git tag -a v1.0.0 -m "connector-edir 1.0.0" && git push origin v1.0.0
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'      # v1.0.0
+      - 'v[0-9]+.[0-9]+.[0-9]+-*'    # pre-releases, e.g. v1.0.0-rc1
+
+run-name: Release ${{ github.ref_name }}
+
+permissions: {}
+
+env:
+  TAG: ${{ github.ref_name }}
+
+jobs:
+  # The whole CI workflow, on the tagged commit itself, before anything is built for publishing: a red build,
+  # test, manifest, secret, licence or vulnerability check stops the release. It runs here rather than being
+  # looked up, so a commit CI never saw, or whose run a later push to main cancelled, cannot slip through.
+  ci:
+    name: CI
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
+  release:
+    name: Build & publish
+    needs: ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write       # create the GitHub Release
+      id-token: write       # the OIDC token Sigstore issues the signing certificate against
+      attestations: write   # store the attestations with the repository
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # This job's token can write to the repository, and the build runs tests and plugins fetched from
+          # outside it. Nothing here pushes with git (the release step gets the token in its own environment),
+          # so the token is not left in .git/config for anything else to find.
+          persist-credentials: false
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+
+      - name: Derive version from tag
+        run: echo "VERSION=${TAG#v}" >> "$GITHUB_ENV"
+
+      - name: Stamp the release version into the build
+        run: |
+          mvn -B -ntp org.codehaus.mojo:versions-maven-plugin:2.16.2:set \
+            -DnewVersion="$VERSION" -DgenerateBackupPoms=false
+
+      # The tests already passed in the ci job; this build is the one whose jar is published.
+      - name: Build
+        run: mvn -B -ntp -Psbom -DskipTests package
+
+      - name: Check the bundle manifest
+        run: .github/scripts/check-manifest.sh "$VERSION"
+
+      # The jar keeps its name: it is the file deployed into midPoint's icf-connectors. The .sha256 is in
+      # sha256sum's own format, so 'sha256sum -c' checks a download without gh.
+      - name: Name the artifacts with the version
+        run: |
+          cp "target/connector-edir-${VERSION}.jar" .
+          cp target/bom.json "connector-edir-${VERSION}.cdx.json"
+          sha256sum "connector-edir-${VERSION}.jar" > "connector-edir-${VERSION}.jar.sha256"
+
+      # Before the GitHub Release: a published release should not be missing what it is checked against.
+      - name: Attest the jar's provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: connector-edir-${{ env.VERSION }}.jar
+
+      - name: Attest the jar's SBOM
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: connector-edir-${{ env.VERSION }}.jar
+          sbom-path: connector-edir-${{ env.VERSION }}.cdx.json
+
+      # The version's CHANGELOG section, then what each download is for. Links are absolute and pinned to the
+      # tag, since a relative link in a release body does not resolve against the repository.
+      - name: Write the release notes
+        run: |
+          repo="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}"
+          awk -v ver="$VERSION" '
+            $0 ~ "^## \\[" ver "\\]" { flag = 1; next }
+            flag && (/^## \[/ || /^\[[^]]*\]: /) { exit }
+            flag { print }
+          ' CHANGELOG.md > release-notes.md
+          if [ ! -s release-notes.md ]; then
+            echo "See [CHANGELOG.md](${repo}/blob/${TAG}/CHANGELOG.md)." > release-notes.md
+          fi
+          cat >> release-notes.md <<EOF
+
+          ### Downloads
+
+          - **Connector bundle:** \`connector-edir-${VERSION}.jar\`, below. Copy it into midPoint's \`var/icf-connectors\` or a ConnId connector server's \`bundles\` and restart; see the [README](${repo}/blob/${TAG}/README.md). \`connector-edir-${VERSION}.jar.sha256\` holds its checksum: \`sha256sum -c connector-edir-${VERSION}.jar.sha256\`.
+          - **SBOM:** \`connector-edir-${VERSION}.cdx.json\`, below. It lists the libraries the connector is built with, in CycloneDX format; [Verifying a release](${repo}/blob/${TAG}/README.md#verifying-a-release) checks it against the jar.
+          EOF
+
+      # gh rather than a release action, for the asset labels ('file#label'): the release page shows them in
+      # place of the file names, which stay as they are for download URLs. gh creates the release as a draft,
+      # uploads, and only then publishes it, so a release never appears without its files.
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          # The tag filter admits pre-releases (v1.0.0-rc1). Without this an RC is published as a normal
+          # release and becomes the repository's "Latest".
+          prerelease=()
+          case "$VERSION" in *-*) prerelease=(--prerelease) ;; esac
+          gh release create "$TAG" --verify-tag --title "connector-edir ${VERSION}" \
+            --notes-file release-notes.md "${prerelease[@]}" \
+            "connector-edir-${VERSION}.jar#Connector bundle for midPoint / ConnId: connector-edir-${VERSION}.jar" \
+            "connector-edir-${VERSION}.jar.sha256#SHA-256 of the bundle: connector-edir-${VERSION}.jar.sha256" \
+            "connector-edir-${VERSION}.cdx.json#SBOM (CycloneDX): connector-edir-${VERSION}.cdx.json"
