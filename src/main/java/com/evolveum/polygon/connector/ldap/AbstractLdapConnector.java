@@ -1054,8 +1054,6 @@ public abstract class AbstractLdapConnector<C extends AbstractLdapConfiguration>
             LOG.ok("Adding entry: {0}", entry);
         }
 
-        processEntryBeforeCreate(entry);
-
         AddRequest addRequest = new AddRequestImpl();
         addRequest.setEntry(entry);
 
@@ -1063,6 +1061,15 @@ public abstract class AbstractLdapConnector<C extends AbstractLdapConfiguration>
         LdapNetworkConnection connection = connectionManager.getConnection(entryDn, options);
 
         OperationLog.logOperationReq(connection, "Add REQ Entry:\n{0}" , entry);
+
+        // processEntryBeforeCreate must happen after logging. Otherwise passwords might be logged.
+        // It decrypts in place, in the entry the add request already holds.
+        try {
+            processEntryBeforeCreate(entry);
+        } catch (RuntimeException e) {
+            connectionManager.returnConnection(connection);
+            throw e;
+        }
 
         AddResponse addResponse;
         try {

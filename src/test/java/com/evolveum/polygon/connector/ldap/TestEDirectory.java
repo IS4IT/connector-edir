@@ -15,6 +15,10 @@
  */
 package com.evolveum.polygon.connector.ldap;
 
+import java.io.ByteArrayOutputStream;
+import java.io.OutputStream;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -391,6 +395,68 @@ public class TestEDirectory {
 
         AssertJUnit.assertNotNull("Account with a password could not be created", uid);
         AssertJUnit.assertNotNull(connector.getObject(ocUser, uid, null));
+    }
+
+    /**
+     * The add request is logged at INFO, the level an operator raises the log to when
+     * provisioning fails, so it must not carry the new account's password. userPassword is
+     * binary, so a leak shows as hex bytes rather than as the password itself; both are checked.
+     *
+     * <p>ConnId's default logger writes through System.out on every call, so capturing that
+     * captures the log. The test insists on seeing this account's add request in it, so it
+     * cannot pass just because logging was off.
+     */
+    @Test
+    public void test171PasswordIsNotLoggedOnCreate() {
+        String cn = uniqueName("passwdlog");
+        Set<Attribute> attributes = userAttributes(cn);
+        attributes.add(AttributeBuilder.build(OperationalAttributes.PASSWORD_NAME,
+                new GuardedString(testPassword.toCharArray())));
+
+        String log = captureStdOut(() -> connector.create(ocUser, attributes, null));
+
+        AssertJUnit.assertTrue("The add request for " + cn + " was not logged, so this test proves nothing",
+                log.contains("Add REQ Entry") && log.contains(cn));
+        AssertJUnit.assertFalse("The password was logged in clear text", log.contains(testPassword));
+        AssertJUnit.assertFalse("The password was logged as hex bytes",
+                log.toLowerCase().contains(hexBytes(testPassword)));
+    }
+
+    private static String captureStdOut(Runnable action) {
+        PrintStream original = System.out;
+        ByteArrayOutputStream captured = new ByteArrayOutputStream();
+        System.setOut(new PrintStream(new OutputStream() {
+            @Override
+            public void write(int b) {
+                captured.write(b);
+                original.write(b);
+            }
+
+            @Override
+            public void write(byte[] b, int off, int len) {
+                captured.write(b, off, len);
+                original.write(b, off, len);
+            }
+        }, true, StandardCharsets.UTF_8));
+        try {
+            action.run();
+        } finally {
+            System.out.flush();
+            System.setOut(original);
+        }
+        return captured.toString(StandardCharsets.UTF_8);
+    }
+
+    /** As the Directory API prints a binary value: "0x51 0x77 ...", lower-cased for comparison. */
+    private static String hexBytes(String value) {
+        StringBuilder sb = new StringBuilder();
+        for (byte b : value.getBytes(StandardCharsets.UTF_8)) {
+            if (sb.length() > 0) {
+                sb.append(' ');
+            }
+            sb.append(String.format("0x%02x", b));
+        }
+        return sb.toString();
     }
 
     /** modifyTimestamp-based sync: a token taken before a create has to yield that create. */
