@@ -433,16 +433,22 @@ public class LdapUtil {
      * Close search cursor, assuming that the operation is done.
      * This should never cause an ABANDON request.
      * NOTE: Make sure you call cursor.next() before closing the cursor, even if you do not care about the result.
-     * Otherwise the "done" state of the cursor may not be properly updated, and this operation will fail (MID-7091).
+     * Otherwise the "done" state of the cursor may not be properly updated, and closing it sends an ABANDON (MID-7091).
+     * <p>
+     * Callers invoke this from finally blocks, so it never throws: an exception here would leak the cursor
+     * and the connection, and replace the exception the operation is already failing with.
      */
     public static void closeDoneCursor(SearchCursor cursor) {
-        // Explicitly check for "done" status of the cursor here.
+        if (cursor == null) {
+            return;
+        }
         // If the cursor is not "done", invoking close() will initiate ABANDON command (MID-7091).
-        // We do not want that, that is additional round-trip and it is really annoying.
-        // Invoking close() without having the cursor in "done" state is usually a bug in the connector.
-        // We want to fail early here, otherwise the bug will never get fixed.
-        if (!cursor.isDone()) {
-            throw new ConnectorException("Closing search cursor that is not DONE (indicates bug in LDAP connector)");
+        // On a successful operation that is an additional round-trip and usually a bug in the connector,
+        // so say so loudly. On a failed one it is expected - a search that failed part way, or that was
+        // abandoned on purpose, is not done - and the cursor has to be closed either way.
+        if (!cursor.isDone() && !cursor.isClosed()) {
+            LOG.warn("Closing search cursor that is not DONE, the search will be abandoned. "
+                    + "Unless the operation failed, this indicates a bug in the LDAP connector (MID-7091).");
         }
         try {
             cursor.close();

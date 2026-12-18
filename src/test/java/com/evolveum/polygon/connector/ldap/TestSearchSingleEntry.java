@@ -88,10 +88,7 @@ public class TestSearchSingleEntry {
 
     @Test
     public void testEntryIsReturned() throws LdapException {
-        SearchResultEntryImpl found = new SearchResultEntryImpl(0);
-        found.setEntry(new DefaultEntry(ENTRY_DN, "cn: jdoe"));
-
-        Entry entry = search(found, done(ResultCodeEnum.SUCCESS));
+        Entry entry = search(entry(ENTRY_DN), done(ResultCodeEnum.SUCCESS));
 
         AssertJUnit.assertNotNull(entry);
         AssertJUnit.assertEquals(ENTRY_DN, entry.getDn());
@@ -140,9 +137,66 @@ public class TestSearchSingleEntry {
         }
     }
 
+    /**
+     * The server does not answer in time. The cursor is left not DONE, and closing it in the
+     * finally block used to throw "Closing search cursor that is not DONE", which replaced the
+     * timeout and skipped returning the connection.
+     */
+    @Test
+    public void testTimeoutIsReportedAndConnectionReturned() {
+        CannedConnection connection = new CannedConnection(50);
+        try {
+            search(connection);
+            AssertJUnit.fail("expected the timeout to be reported");
+        } catch (ConnectorIOException expected) {
+            AssertJUnit.assertFalse("The timeout was replaced: " + expected.getMessage(),
+                    expected.getMessage().contains("not DONE"));
+        }
+        AssertJUnit.assertEquals("The search that timed out should be abandoned", 1, connection.abandoned);
+        AssertJUnit.assertTrue("The connection should go back to the connection manager", connection.closed);
+    }
+
+    /**
+     * A second entry for what should be a single one. The search is abandoned on purpose and the
+     * first entry kept; closing the abandoned cursor must not turn that into a failure.
+     */
+    @Test
+    public void testUnexpectedSecondEntryKeepsTheFirst() throws LdapException {
+        CannedConnection connection = new CannedConnection(
+                entry(ENTRY_DN), entry(dn("cn=other,ou=users,o=data")), done(ResultCodeEnum.SUCCESS));
+
+        Entry entry = search(connection);
+
+        AssertJUnit.assertNotNull(entry);
+        AssertJUnit.assertEquals(ENTRY_DN, entry.getDn());
+        AssertJUnit.assertEquals("The rest of the search should be abandoned", 1, connection.abandoned);
+        AssertJUnit.assertTrue("The connection should go back to the connection manager", connection.closed);
+    }
+
+    /** The normal case: the cursor is DONE, so nothing may be abandoned. */
+    @Test
+    public void testDoneSearchIsNotAbandoned() throws LdapException {
+        CannedConnection connection = new CannedConnection(entry(ENTRY_DN), done(ResultCodeEnum.SUCCESS));
+
+        search(connection);
+
+        AssertJUnit.assertEquals("A finished search must not be abandoned (MID-7091)", 0, connection.abandoned);
+        AssertJUnit.assertTrue("The connection should go back to the connection manager", connection.closed);
+    }
+
     private Entry search(Response... responses) {
-        return connector.searchSingleEntry(connector.getConnectionManager(), new CannedConnection(responses),
+        return search(new CannedConnection(responses));
+    }
+
+    private Entry search(CannedConnection connection) {
+        return connector.searchSingleEntry(connector.getConnectionManager(), connection,
                 ENTRY_DN, null, SearchScope.OBJECT, null, "test entry", null, null);
+    }
+
+    private static SearchResultEntryImpl entry(Dn dn) throws LdapException {
+        SearchResultEntryImpl found = new SearchResultEntryImpl(0);
+        found.setEntry(new DefaultEntry(dn, "cn: " + dn.getRdn().getValue()));
+        return found;
     }
 
     /** As the decoder builds it: a server's empty diagnostic message arrives as "", never null. */
@@ -161,14 +215,26 @@ public class TestSearchSingleEntry {
         }
     }
 
-    /** Answers every search with the same canned responses; never opens a socket. */
+    /**
+     * Answers every search with the same canned responses; never opens a socket. Records what
+     * happens to it, so a test can tell whether the search was abandoned and whether the connection
+     * made it back to the connection manager (which closes a connection that is not a pool's own).
+     */
     private static final class CannedConnection extends LdapNetworkConnection {
 
         private final List<Response> responses;
+        private final long cursorTimeoutMillis;
+        private int abandoned;
+        private boolean closed;
 
         CannedConnection(Response... responses) {
+            this(5000, responses);
+        }
+
+        CannedConnection(long cursorTimeoutMillis, Response... responses) {
             super("localhost", 1);
             this.responses = List.of(responses);
+            this.cursorTimeoutMillis = cursorTimeoutMillis;
         }
 
         @Override
@@ -182,7 +248,22 @@ public class TestSearchSingleEntry {
                 Thread.currentThread().interrupt();
                 throw new IllegalStateException(e);
             }
-            return new SearchCursorImpl(future, 5, TimeUnit.SECONDS);
+            return new SearchCursorImpl(future, cursorTimeoutMillis, TimeUnit.MILLISECONDS);
+        }
+
+        @Override
+        public boolean isRequestCompleted(int messageId) {
+            return false;
+        }
+
+        @Override
+        public void abandon(int messageId) {
+            abandoned++;
+        }
+
+        @Override
+        public void close() {
+            closed = true;
         }
     }
 }
