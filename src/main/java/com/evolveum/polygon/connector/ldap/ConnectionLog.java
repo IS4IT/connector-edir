@@ -65,61 +65,61 @@ public class ConnectionLog {
 
     public void error(ServerDefinition serverDef, String operation, Exception exception) {
         if (!isError()) { return; }
-        LOG.info("CONN {0} {1} error: {2}", getConnectionDesc(serverDef), operation, exception.getMessage());
+        LOG.error("CONN {0} {1} error: {2}", getConnectionDesc(serverDef), operation, exception.getMessage());
     }
 
     public void error(LdapNetworkConnection connection, String operation, Exception exception) {
         if (!isError()) { return; }
-        LOG.info("CONN {0} {1} error: {2}", getConnectionDesc(connection), operation, exception.getMessage());
+        LOG.error("CONN {0} {1} error: {2}", getConnectionDesc(connection), operation, exception.getMessage());
     }
 
     public void error(ServerDefinition serverDef, String operation, Exception exception, Object params) {
         if (!isError()) { return; }
-        LOG.info("CONN {0} {1} error: {2} ({3})", getConnectionDesc(serverDef), operation, exception.getMessage(), params);
+        LOG.error("CONN {0} {1} error: {2} ({3})", getConnectionDesc(serverDef), operation, exception.getMessage(), params);
     }
 
     public void error(LdapNetworkConnection connection, String operation, Exception exception, Object params) {
         if (!isError()) { return; }
-        LOG.info("CONN {0} {1} error: {2} ({3})", getConnectionDesc(connection), operation, exception.getMessage(), params);
+        LOG.error("CONN {0} {1} error: {2} ({3})", getConnectionDesc(connection), operation, exception.getMessage(), params);
     }
 
     public void error(ServerDefinition serverDef, String operation, LdapResult ldapResult, Object params) {
         if (!isError()) { return; }
-        LOG.info("CONN {0} {1} error: {2} ({3}) ({4})", getConnectionDesc(serverDef), operation, ldapResult.getDiagnosticMessage(), ldapResult.getResultCode(), params);
+        LOG.error("CONN {0} {1} error: {2} ({3}) ({4})", getConnectionDesc(serverDef), operation, ldapResult.getDiagnosticMessage(), ldapResult.getResultCode(), params);
     }
 
     public void error(LdapNetworkConnection connection, String operation, LdapResult ldapResult, Object params) {
         if (!isError()) { return; }
-        LOG.info("CONN {0} {1} error: {2} ({3}) ({4})", getConnectionDesc(connection), operation, ldapResult.getDiagnosticMessage(), ldapResult.getResultCode(), params);
+        LOG.error("CONN {0} {1} error: {2} ({3}) ({4})", getConnectionDesc(connection), operation, ldapResult.getDiagnosticMessage(), ldapResult.getResultCode(), params);
     }
 
     public void error(ServerDefinition serverDef, String operation, String message, Object params) {
         if (!isError()) { return; }
-        LOG.info("CONN {0} {1} error: {2} ({3})", getConnectionDesc(serverDef), operation, message, params);
+        LOG.error("CONN {0} {1} error: {2} ({3})", getConnectionDesc(serverDef), operation, message, params);
     }
 
     public void error(LdapNetworkConnection connection, String operation, String message, Object params) {
         if (!isError()) { return; }
-        LOG.info("CONN {0} {1} error: {2} ({3})", getConnectionDesc(connection), operation, message, params);
+        LOG.error("CONN {0} {1} error: {2} ({3})", getConnectionDesc(connection), operation, message, params);
     }
 
     public void errorTagged(ServerDefinition serverDef, String operation, Exception exception, String tag) {
-        if (!isError()) { return; }
-        LOG.info("CONN {0} {1} error: {2} [{3}]", getConnectionDesc(serverDef), operation, exception.getMessage(), tag);
+        if (!isWarn()) { return; }
+        LOG.warn("CONN {0} {1} error: {2} [{3}]", getConnectionDesc(serverDef), operation, exception.getMessage(), tag);
     }
 
     public void errorTagged(ServerDefinition serverDef, String operation, Exception exception, String tag, Object params) {
-        if (!isError()) { return; }
+        if (!isWarn()) { return; }
         if (params == null) {
-            LOG.info("CONN {0} {1} error: {2} [{3}]", getConnectionDesc(serverDef), operation, exception.getMessage(), tag);
+            LOG.warn("CONN {0} {1} error: {2} [{3}]", getConnectionDesc(serverDef), operation, exception.getMessage(), tag);
         } else {
-            LOG.info("CONN {0} {1} error: {2} [{3}] ({4})", getConnectionDesc(serverDef), operation, exception.getMessage(), tag, params);
+            LOG.warn("CONN {0} {1} error: {2} [{3}] ({4})", getConnectionDesc(serverDef), operation, exception.getMessage(), tag, params);
         }
     }
 
     public void errorTagged(LdapNetworkConnection connection, String operation, Exception exception, String tag) {
-        if (!isError()) { return; }
-        LOG.info("CONN {0} {1} error: {2} [{3}]", getConnectionDesc(connection), operation, exception.getMessage(), tag);
+        if (!isWarn()) { return; }
+        LOG.warn("CONN {0} {1} error: {2} [{3}]", getConnectionDesc(connection), operation, exception.getMessage(), tag);
     }
 
 
@@ -148,7 +148,7 @@ public class ConnectionLog {
 
     public void searchError(LdapNetworkConnection connection, Exception exception, SearchRequest searchReq, Integer numEntries, String tag) {
         if (!isError()) { return; }
-        LOG.info("CONN {0} search error: {2} ({3} {4} {5}{6}): {6} entries returned", getConnectionDesc(connection), exception.getMessage(),
+        LOG.error("CONN {0} search error: {1} ({2} {3} {4}{5}): {6} entries returned", getConnectionDesc(connection), exception.getMessage(),
                 searchReq.getBase(), searchReq.getScope(), searchReq.getFilter(), tag == null ? "" : " " + tag,
                 numEntries == null ? "?" : numEntries);
     }
@@ -182,6 +182,6 @@ public class ConnectionLog {
 
     public void schemaError(LdapNetworkConnection connection, Exception e) {
         if (!isError()) { return; }
-        LOG.info("CONN {0} schema error: {1}", getConnectionDesc(connection), e.getMessage());
+        LOG.error("CONN {0} schema error: {1}", getConnectionDesc(connection), e.getMessage());
     }
 }
