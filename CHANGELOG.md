@@ -6,6 +6,13 @@ All notable changes to this connector are recorded here. The format follows
 
 ## [Unreleased]
 
+### Security
+
+- The salt of a salted password hash (`passwordHashAlgorithm` `SSHA` and the other salted schemes)
+  comes from `SecureRandom`. It came from a `java.util.Random` seeded with the current millisecond, so
+  every password hashed in the same millisecond got the same salt. Not affected: the default, `none`,
+  which the README recommends for eDirectory.
+
 ## [3.0.0] - 2026-12-18
 
 The first release of this connector under its own version line. Earlier builds carried the version of
