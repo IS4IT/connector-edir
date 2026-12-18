@@ -57,6 +57,9 @@ jobs:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # With the tags present, the build's own 'git describe' arrives at the same version versions:set
+          # stamps below, so the two cannot disagree about what this jar is.
+          fetch-depth: 0
           # This job's token can write to the repository, and the build runs tests and plugins fetched from
           # outside it. Nothing here pushes with git (the release step gets the token in its own environment),
           # so the token is not left in .git/config for anything else to find.
@@ -76,6 +79,10 @@ jobs:
         run: |
           mvn -B -ntp org.codehaus.mojo:versions-maven-plugin:2.16.2:set \
             -DnewVersion="$VERSION" -DgenerateBackupPoms=false
+          # versions:set rewrites pom.xml, and the build's 'git describe --dirty' would then call the tag's
+          # checkout modified: the released bundle would report '<version>-dirty'. The rewrite is part of
+          # the release, so git is told to leave pom.xml out of that question.
+          git update-index --assume-unchanged pom.xml
 
       # nexus.evolveum.com sometimes times out on a runner's first connect; see the script.
       - name: Resolve dependencies

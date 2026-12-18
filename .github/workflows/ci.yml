@@ -37,6 +37,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false   # nothing here pushes; keep the token out of .git/config
+          # Tags, not just the tip: the build stamps the bundle version with 'git describe', and a shallow
+          # checkout has no tag to describe; the jar would claim the pom's placeholder version.
+          fetch-depth: 0
 
       - name: Set up JDK ${{ matrix.java }}
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0

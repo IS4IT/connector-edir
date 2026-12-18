@@ -42,12 +42,14 @@ local branch literally named `upstream/master`, so refs are ambiguous — always
 ### Repositories and remotes
 
 - `origin` — `IS4IT/connector-edir`, this connector. A standalone repository, **not** a GitHub fork,
-  default branch `main`. Its tags are this connector's own releases (`v1.0.0`, …) and nothing else.
+  default branch `main`. Its tags are this connector's own releases (`v3.0.0`, …) and nothing else.
 - `upstream` — `Evolveum/connector-ldap`, fetched with `tagOpt --no-tags`. Upstream's tags
-  (`v3.9.4`, …) must never reach this clone or `origin`: a pushed `v*` tag starts a release.
-  Do not `git fetch --tags upstream` or `git push --tags`.
-- `fork` — `IS4IT/connector-ldap`, the GitHub fork of upstream. Pull requests to Evolveum are
-  opened from it; it holds the `pr/*` branches and nothing of this connector.
+  (`v3.9.4`, …) must never reach this clone or `origin`: a pushed `v*` tag starts a release, and
+  a local one is picked up by the version stamping below (a build then claims to be
+  `3.9.2-101-g…`). Do not `git fetch --tags` from `upstream` or `fork`, or `git push --tags`.
+- `fork` — `IS4IT/connector-ldap`, the GitHub fork of upstream, also `tagOpt --no-tags`: it
+  carries upstream's tags. Pull requests to Evolveum are opened from it; it holds the `pr/*`
+  branches and nothing of this connector.
 
 Cherry-picks go either way within this one clone: an upstream commit onto `main`, or a fix from
 `main` onto a `pr/*` branch.
@@ -129,8 +131,12 @@ gitleaks findings that are not secrets (the rig's throwaway passwords) are liste
 in `.gitleaksignore`; a changed password line is reported again. The rig's eDirectory image cannot
 run on hosted runners, so the live suites never run in CI.
 
-The release version becomes `ConnectorBundle-Version` and so midPoint's `connectorVersion`: every
-release is a new `ConnectorType`, and resources need their `connectorRef` moved to it.
+`ConnectorBundle-Version`, and so midPoint's `connectorVersion`, comes from `git describe --tags
+--dirty --match=v[0-9]*` (antrun `stamp-version-from-git` in `pom.xml`, overriding connector-parent's
+`${bundle.version}`): `3.0.0` on the tag, `3.0.0-4-gabc1234` after it, `-dirty` with uncommitted
+changes, the pom's `1.0.0-SNAPSHOT` when git has no tag to name. The jar's *file name* keeps the pom
+version. Every distinct version is a new `ConnectorType` in midPoint, and resources need their
+`connectorRef` moved to it.
 
 ### Tests that need no server
 

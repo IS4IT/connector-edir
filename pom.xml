@@ -64,9 +64,76 @@
 
     <build>
         <plugins>
+            <!-- Derive the bundle version from the git tag, so every build says what it was built from: the
+                 tag on a release (v3.0.0 -> 3.0.0), 3.0.0-4-gabc1234 four commits later, with -dirty for
+                 uncommitted changes. midPoint shows it as the ConnectorType's connectorVersion. The pom stays
+                 on -SNAPSHOT; release.yml applies the tag with versions:set. -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-antrun-plugin</artifactId>
+                <version>3.2.0</version>
+                <executions>
+                    <execution>
+                        <id>stamp-version-from-git</id>
+                        <phase>validate</phase>
+                        <goals><goal>run</goal></goals>
+                        <configuration>
+                            <exportAntProperties>true</exportAntProperties>
+                            <target>
+                                <!-- failifexecutionfails covers git not being installed, failonerror covers git
+                                     having nothing to say (no .git, or a shallow clone with no tag). The match
+                                     pattern keeps a tag that is not a version from hijacking the build.
+                                     errorproperty is not optional: without it Ant merges stderr into
+                                     outputproperty, and git's "fatal: not a git repository" became the version. -->
+                                <exec executable="git" outputproperty="git.describe"
+                                      errorproperty="git.error" resultproperty="git.result"
+                                      failifexecutionfails="false" failonerror="false">
+                                    <arg value="describe"/>
+                                    <arg value="--tags"/>
+                                    <arg value="--dirty"/>
+                                    <arg value="--match=v[0-9]*"/>
+                                </exec>
+                                <!-- Take the output only from a git that ran and succeeded; <exec> sets
+                                     outputproperty to the empty string rather than leaving it unset. The fallback
+                                     is the pom version, which is right in the release job: versions:set has
+                                     already rewritten it to the tag. A build that falls back also logs Ant's
+                                     '[ERROR] [exec] Result: 128': git saying it has no tag to name, not a failure. -->
+                                <condition property="connector.describe" value="${git.describe}">
+                                    <and>
+                                        <equals arg1="${git.result}" arg2="0"/>
+                                        <isset property="git.describe"/>
+                                        <not><equals arg1="${git.describe}" arg2=""/></not>
+                                    </and>
+                                </condition>
+                                <property name="connector.describe" value="${project.version}"/>
+                                <!-- Tags are v-prefixed, versions are not. -->
+                                <loadresource property="connector.version">
+                                    <propertyresource name="connector.describe"/>
+                                    <filterchain>
+                                        <tokenfilter>
+                                            <replaceregex pattern="^v" replace=""/>
+                                        </tokenfilter>
+                                    </filterchain>
+                                </loadresource>
+                            </target>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-assembly-plugin</artifactId>
+                <configuration>
+                    <archive>
+                        <manifestEntries>
+                            <!-- Replaces connector-parent's ${bundle.version}, which is ${project.version} and
+                                 resolved before any plugin runs. connector.version is defined nowhere in the
+                                 model, so it is resolved only when the assembly runs, from the antrun
+                                 execution above. -->
+                            <ConnectorBundle-Version>${connector.version}</ConnectorBundle-Version>
+                        </manifestEntries>
+                    </archive>
+                </configuration>
             </plugin>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
