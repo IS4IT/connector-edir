@@ -231,5 +231,13 @@ What the review established that is easy to get wrong:
   never by renumbering — renumbering creates a default-on full entry dump.
 
 Reciprocal group membership has no rollback on partial failure, and that is by design (see
-eDirectory specifics above). Still open there: `equivalentToMe` is updated for `member` but not
-for nested `groupMember`.
+eDirectory specifics above).
+
+Still open there: users of a nested group do not get the outer group's rights. Measured on the
+rig (eDirectory 9.3): `groupMember` needs the `nestedGroupAux` class on both groups; eDirectory
+then copies the inner group's `member` into the outer one and propagates the reciprocal
+`groupMembership`, but writes no `equivalentToMe`. Rights flow only with the *user* in the outer
+group's `equivalentToMe`; the review's fix, mirroring `groupMember` onto `equivalentToMe`, puts
+the inner *group* there, which grants nothing because security equivalence is not transitive.
+Doing it properly means maintaining the outer group's `equivalentToMe` for every nested user,
+including later member changes of the inner group. Not decided.
