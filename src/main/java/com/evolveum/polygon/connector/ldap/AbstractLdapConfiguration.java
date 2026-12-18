@@ -1249,6 +1249,11 @@ public abstract class AbstractLdapConfiguration extends AbstractConfiguration {
         if (port < 0 || port > 65535) {
             throwConfigurationError("port.illegalValue");
         }
+        // A page size of 0 asks the server for no paging at all (RFC 2696), and a negative one is
+        // outside the control's range.
+        if (pagingBlockSize < 1) {
+            throwConfigurationError("pagingBlockSize.illegalValue");
+        }
         if (baseContext != null) {
             validateBaseContext();
         }
