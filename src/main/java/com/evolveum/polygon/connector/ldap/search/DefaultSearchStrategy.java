@@ -23,7 +23,6 @@ import org.apache.directory.api.ldap.model.entry.Entry;
 import org.apache.directory.api.ldap.model.exception.LdapException;
 import org.apache.directory.api.ldap.model.filter.ExprNode;
 import org.apache.directory.api.ldap.model.message.LdapResult;
-import org.apache.directory.api.ldap.model.message.Referral;
 import org.apache.directory.api.ldap.model.message.Response;
 import org.apache.directory.api.ldap.model.message.ResultCodeEnum;
 import org.apache.directory.api.ldap.model.message.SearchRequest;
@@ -74,7 +73,6 @@ public class DefaultSearchStrategy<C extends AbstractLdapConfiguration> extends 
         }
 
         connect(baseDn);
-        Referral referral = null; // remember this in case we need a reconnect
 
         OUTER: while (true) {
             incrementRetryAttempts();
@@ -143,8 +141,10 @@ public class DefaultSearchStrategy<C extends AbstractLdapConfiguration> extends 
                     logSearchResult("Done", searchResultDone.getLdapResult());
 
                     if (ldapResult.getResultCode() == ResultCodeEnum.REFERRAL) {
-                        referral = ldapResult.getReferral();
-                        LOG.ok("Ignoring referral {0}", referral);
+                        // Ignoring it here re-sent the identical search until the attempt limit,
+                        // delivering every entry again each time.
+                        returnConnection();
+                        throw referralNotFollowed(baseDn, ldapResult);
 
                     } else if (ldapResult.getResultCode() == ResultCodeEnum.SUCCESS) {
                         break;

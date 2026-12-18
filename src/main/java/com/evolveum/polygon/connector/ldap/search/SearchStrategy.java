@@ -335,6 +335,21 @@ public abstract class SearchStrategy<C extends AbstractLdapConfiguration> {
         return getErrorHandler().processLdapResult(connectorMessage, ldapResult);
     }
 
+    /**
+     * A search whose result is a referral did not search what it was asked to: the base, or the
+     * part of the tree being searched, is held by another server, and this connector does not
+     * follow referrals. Treating that as the end of the search would report an incomplete result
+     * as complete, and reconciliation would take every entry on the other server as deleted.
+     * The caller still has to return the connection.
+     */
+    protected RuntimeException referralNotFollowed(Dn baseDn, LdapResult ldapResult) {
+        Referral referral = ldapResult.getReferral();
+        String target = referral == null || referral.getLdapUrls().isEmpty()
+                ? "another server" : String.join(", ", referral.getLdapUrls());
+        return processLdapResult("Search in " + baseDn + " was referred to " + target
+                + "; referrals are not followed, so the search cannot be completed", ldapResult);
+    }
+
     protected void incrementRetryAttempts() {
         retryAttempts++;
         if (retryAttempts > getConfiguration().getMaximumNumberOfAttempts()) {

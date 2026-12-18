@@ -265,7 +265,8 @@ public class VlvSearchStrategy<C extends AbstractLdapConfiguration> extends Sear
                     logSearchResult( "Done", ldapResult, extra);
 
                     if (ldapResult.getResultCode() == ResultCodeEnum.REFERRAL) {
-                        LOG.ok("Ignoring referral {0}", ldapResult.getReferral());
+                        returnConnection();
+                        throw referralNotFollowed(baseDn, ldapResult);
 
                     } else if (ldapResult.getResultCode() == ResultCodeEnum.SUCCESS) {
                         // continue the loop
@@ -327,7 +328,17 @@ public class VlvSearchStrategy<C extends AbstractLdapConfiguration> extends Sear
             }
 
             if (responseResultCount == 0) {
-                LOG.warn("Ending VLV search because received no results");
+                // With a known list size, a normal search has already ended above, when the index
+                // went past it. An empty page short of that means entries are missing: ending here
+                // would report the search as complete, and reconciliation would take them as deleted.
+                if (lastListSize > 0) {
+                    returnConnection();
+                    throw new ConnectorIOException("VLV search in " + baseDn + " returned no entries at index "
+                            + index + " of " + lastListSize + "; stopping rather than report the remaining"
+                            + " entries as absent");
+                }
+                // The list size is unknown, so an empty page is how the search ends.
+                LOG.ok("Ending VLV search because received no results");
                 break;
             }
 

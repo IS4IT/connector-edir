@@ -15,6 +15,7 @@
  */
 package com.evolveum.polygon.connector.ldap.search;
 
+import java.util.Arrays;
 import java.util.Base64;
 
 import com.evolveum.polygon.connector.ldap.*;
@@ -101,6 +102,7 @@ public class SimplePagedResultsSearchStrategy<C extends AbstractLdapConfiguratio
                 pageSize = offset + getOptions().getPageSize() - (numberOfResutlsHandled + numberOfResultsSkipped);
             }
 
+            byte[] sentCookie = cookie;
             SearchRequest req = prepareSearchRequest(baseDn, filterNode, scope, attributes, "LDAP search request", sortReqControl, pageSize);
 
             int responseResultCount = 0;
@@ -178,7 +180,8 @@ public class SimplePagedResultsSearchStrategy<C extends AbstractLdapConfiguratio
                     logSearchResult("Done", ldapResult, compileExtraMessage(pagedResultsResponseControl));
 
                     if (ldapResult.getResultCode() == ResultCodeEnum.REFERRAL) {
-                        LOG.ok("Ignoring referral {0}", ldapResult.getReferral());
+                        returnConnection();
+                        throw referralNotFollowed(baseDn, ldapResult);
 
                     } else if (ldapResult.getResultCode() == ResultCodeEnum.SUCCESS) {
                         // continue the loop
@@ -216,9 +219,20 @@ public class SimplePagedResultsSearchStrategy<C extends AbstractLdapConfiguratio
             }
 
             if (responseResultCount == 0) {
-                // Zero results returned. This is either a hidden error or end of search.
-                LOG.warn("Zero results returned from paged search");
-                break;
+                if (cookie == null) {
+                    // An empty last page: the search is complete.
+                    break;
+                }
+                // A server may return an empty page while more entries remain (RFC 2696), and the
+                // cookie says that it does. Stopping here would report the search as complete,
+                // and reconciliation would take every entry not yet returned as deleted.
+                if (Arrays.equals(cookie, sentCookie)) {
+                    returnConnection();
+                    throw new ConnectorIOException("Paged search in " + baseDn + " returned an empty page"
+                            + " without advancing its cookie; stopping rather than report the entries not yet"
+                            + " returned as absent");
+                }
+                LOG.ok("Empty page from paged search, but the server indicates more entries; requesting the next page");
             }
             if (!proceed) {
                 break;
