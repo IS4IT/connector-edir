@@ -62,7 +62,7 @@ in unit 05's file).
 - `processObjectClasses` `isUserObjectClass`/`isGroupObjectClass` walking: the implementation (`EDirectorySchemaTranslator.matchesConfiguredClass`) is correct for this unit's purposes — null-safe, case-insensitive, recursive over superiors (fix `b869051`); no implementation bug found in the walking logic itself.
 - `determineAttributesToGet` array arithmetic in the null-options branch (`:2214–2239`) sizes and fills exactly; `__NAME__` is correctly skipped in the attributesToGet loop (`:2266–2268`).
 - DN handling in this unit (`toDn`/`toSchemaAwareDn` overloads, `getDn`, `toConnIdIdentifierValue` hex form): error paths wrap `LdapInvalidDnException` into `InvalidAttributeValueException` with the offending DN; null-tolerant as documented.
-- `hashBytes` salt handling: the `java.util.Random` seed is not a defect — salt need not be secret or unpredictable, only unique per hash, which 8 random bytes satisfy.
+- `hashBytes` salt handling: ~~the `java.util.Random` seed is not a defect — salt need not be secret or unpredictable, only unique per hash, which 8 random bytes satisfy.~~ **Corrected after CodeQL flagged it:** the 8 bytes are fully determined by the millisecond seed, so salts are neither unique (200 hashes in a tight loop gave 33 distinct salts) nor hard to enumerate. Fixed in `3448b7f`, see `99-summary.md`.
 - `getLastLoginDateValue`/`toConnIdValue` timestamp round-trip (native/epoch/string presentations) re-checked; consistent with `wrapInLdapValueClass`'s write side for Long/ZonedDateTime/String.
 - Boolean write path `toUpperCase()` at `:832` is locale-safe for TRUE/FALSE (no dotless-i characters involved).
 

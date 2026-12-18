@@ -79,6 +79,14 @@ in mind:
   keeps the old token, for the same reason. If more changes are pending than the batch
   size, every run starts over from the same point and never gets past them.
 
+## Passwords
+
+Leave `passwordHashAlgorithm` at its default, `none`. The connector then sends a new password
+as clear text over the TLS connection, and eDirectory hashes and stores it itself; it can only
+set the Universal Password from a clear-text password. `SSHA` makes the connector send a salted
+SHA-1 hash instead, which is weak against current password-cracking hardware and meant only for
+directories that require pre-hashed passwords.
+
 ## Upgrading: LDAPS and StartTLS certificates are now checked
 
 Earlier builds of this fork accepted any server certificate unless told otherwise, and even

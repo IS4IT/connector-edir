@@ -105,6 +105,7 @@ same fix for Evolveum, with its own test and a `CHANGELOG.MD` entry.
 | `07cfc33` | root DSE without `supportedControl` NPE'd every search | `pr/root-dse-without-controls` |
 | `2380b22` | `servers` keys and values not trimmed: `host = x` silently duplicated the primary | `pr/server-definition-trim` |
 | `ae05dba` | validation keys without text; missing port NPE (fork-only); base context not parsed as a DN | `pr/validation-messages` |
+| `3448b7f` | password hash salt from a clock-seeded `Random`: one salt per millisecond (CodeQL `java/insecure-randomness`; `03-schema.md` had called it not a defect) | `pr/password-salt-securerandom` |
 
 The branches are independent of each other. `pr/validation-messages` and
 `pr/paging-block-size-positive` both add `TestConfigurationValidation.java`, and
@@ -122,6 +123,10 @@ Re-checked and settled without a code change:
   raise `IllegalArgumentException`, and every wildcard and range filter refuses `__NAME__`. Left are
   `NOT(__NAME__ absent)` and the virtual association attribute, neither of which this fork uses.
 - **The nested-group fix** the review proposes grants nothing; see CLAUDE.md. Not decided.
+- **CodeQL `java/potentially-weak-cryptographic-algorithm`** (SHA-1 and MD5 in `hashBytes`): dismissed
+  as won't fix. They are the `{SSHA}`/`{SMD5}` LDAP password formats, used only when
+  `passwordHashAlgorithm` asks for them; eDirectory should keep the default `none` (README,
+  "Passwords").
 
 Still open, of the ten: **#7**, `formatLdapMessage` NPE on a null diagnostic message
 (`LdapUtil.java:322`).
