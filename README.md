@@ -12,14 +12,15 @@ to the common code base can still be cherry-picked in both directions.
 
 ## Requirements
 
-* **midPoint 4.8.9 or later**, including 4.9 and 4.10, or a ConnId Java Connector Server with
-  ConnId framework 1.6.0.0. The bundle declares framework 1.6, which midPoint ships from 4.8.9
-  on; 4.8.0 to 4.8.8 come with ConnId 1.5 and refuse to load it.
-* **Java 17 or 21**, whichever the midPoint or connector server runs on. Both are what midPoint
-  4.8 and 4.10 support, and CI builds and tests on both.
+* **midPoint 4.8.9 or later**, including 4.9, 4.10 and 4.11, or a ConnId Java Connector Server
+  with ConnId framework 1.6.0.0 or later. The bundle declares framework 1.6, which midPoint ships
+  from 4.8.9 to 4.10; 4.11 ships 1.7 and loads 1.6 bundles. 4.8.0 to 4.8.8 come with ConnId 1.5
+  and refuse to load it.
+* **Java 17, 21 or 25**, whichever the midPoint or connector server runs on: 17 and 21 for midPoint
+  4.8 and 4.10, 25 in the midPoint 4.11 image. CI builds and tests on all three.
 * **eDirectory**; tested with 9.3.
 
-Tested against midPoint 4.8.16 and 4.10.3 with eDirectory 9.3 (the rig under `docker/`).
+Tested against midPoint 4.8.16, 4.10.3 and 4.11.1 with eDirectory 9.3 (the rig under `docker/`).
 
 ## Installing
 

@@ -81,10 +81,11 @@ that touches code this fork kept is in, except changes that need a newer ConnId 
   at startup ("requests an unrecognized framework version 1.7.0.0-M0 but available is 1.6.0.0")
   and the connector disappears from midPoint. Check `ConnectorBundle-FrameworkVersion` in the
   jar's manifest against the target midPoint before any parent bump.
-- **Supported: midPoint 4.8.9 and later, Java 17 and 21.** midPoint ships ConnId 1.6.0.0 from
-  4.8.9 (4.8.0–4.8.8 have 1.5.x) through 4.10; midPoint master is on 1.7. A framework 1.7 bundle
-  would therefore drop 4.8 LTS as well as 4.10. Checked on the rig with `MP_VER=4.8.16`: all of
-  `TestMidPointIntegration` passes. A midPoint repository cannot be downgraded, so switching the
+- **Supported: midPoint 4.8.9 and later, Java 17, 21 and 25.** midPoint ships ConnId 1.6.0.0 from
+  4.8.9 (4.8.0–4.8.8 have 1.5.x) through 4.10; 4.11 ships 1.7.0.0-M0 and loads this 1.6 bundle.
+  A framework 1.7 bundle would therefore drop 4.8 LTS as well as 4.10. Checked on the rig with
+  `MP_VER=4.8.16` and `MP_VER=4.11.1` (whose image runs Java 25): all of `TestMidPointIntegration`
+  passes. A midPoint repository cannot be downgraded, so switching the
   rig's midPoint version means removing the `mp_data`, `mp_home` and `mp_connectors` volumes
   (eDirectory's stay).
 - So upstream `81c10f8` (object class descriptions) is left out: `ObjectClassInfoBuilder
@@ -113,7 +114,7 @@ concluding a build passed.
 
 `.github/workflows/`, adapted from midpoint-diff:
 
-- `ci.yml` (push and PR to `main`): `mvn verify` on JDK 17 and 21, which runs only the tests that
+- `ci.yml` (push and PR to `main`): `mvn verify` on JDK 17, 21 and 25, which runs only the tests that
   need no server; `.github/scripts/check-manifest.sh`, which fails unless the bundle declares
   framework 1.6.x and is named `com.evolveum.polygon.connector-edir`; the licence allowlist
   (`.github/sbom-licences.txt`) and Trivy (HIGH/CRITICAL, exceptions in `.trivyignore` with an

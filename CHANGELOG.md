@@ -6,6 +6,11 @@ All notable changes to this connector are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Supported on midPoint 4.11 (ConnId framework 1.7, Java 25); tested with 4.11.1. CI builds and
+  tests on Java 25 as well.
+
 ### Security
 
 - The salt of a salted password hash (`passwordHashAlgorithm` `SSHA` and the other salted schemes)
